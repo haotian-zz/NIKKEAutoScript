@@ -268,13 +268,13 @@ class EventTicketTests(unittest.TestCase):
     def test_unreadable_home_counter_stays_unknown(self):
         tickets, script = self.check_counter(['', '', '', '', '', ''])
         self.assertIsNone(tickets)
+        script.open_story_page.assert_called_once_with('story_1_hard')
 
     def test_stage_list_top_right_counter_is_read_in_place(self):
         # 实录 2026-12-05 A.C.P.U.: 「0/5」 right of the snowflake atop the stage list.
         tickets, script = self.check_counter(['', '', '0/5'])
         self.assertEqual(tickets, 0)
         script.back_to_event.assert_not_called()
-        script.open_story_page.assert_called_once_with('story_1_hard')
 
     def test_missing_slash_requires_second_explicit_fraction_reading(self):
         tickets, script = self.check_counter(['05', '0/5'])
@@ -282,7 +282,7 @@ class EventTicketTests(unittest.TestCase):
         script.back_to_event.assert_not_called()
 
     def test_counter_fragments_cannot_be_joined_into_zero(self):
-        tickets, script = self.check_counter(['0/', '5', '', '', ''])
+        tickets, script = self.check_counter(['0/', '5', '', '', '', '', ''])
         self.assertIsNone(tickets)
 
 
