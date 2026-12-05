@@ -635,4 +635,5 @@ class EventStory(EventBase):
                     logger.info(f'Event sweep settled, {tickets} tickets left; continue same stage')
                     submitted, completed, max_clicks = False, False, 0
                     guard.progress()
-                self.appear_then_click(button, offset=80, threshold=0.9, interval=3)
+                # 滑到底后倒数第二关的位置随列表长度变，素材坐标(上游截图)可能差 100px 以上；纵向放宽
+                self.appear_then_click(button, offset=(30, 220), threshold=0.9, interval=3)
