@@ -67,6 +67,16 @@ PhysicalDevice:
     type: checkbox
     value: false
     option: [ true, false ]
+  VirtualDisplayId:
+    value: ''
+    valuetype: str
+    display: readonly
+  AutoUnlock:
+    type: checkbox
+    value: false
+    option: [ true, false ]
+  Password:
+    value: ''
 Scrcpy:
   Bitrate: 16000000
   MaxFps: 60
@@ -157,7 +167,7 @@ PCClientInfo:
     value: pyautogui
     option: [ pyautogui, postmessage, driver ]
   MoveBackend:
-    value: driver
+    value: cursor
     option: [ driver, cursor ]
 Optimization:
   AutoRedCircle: false
@@ -366,6 +376,10 @@ EventInfo:
       'event_20260917'
     ]
     display: disabled
+  ManualStage:
+    type: checkbox
+    value: false
+    option: [ true, false ]
   StoryPart:
     value: 'Story_1'
     option: [
@@ -467,6 +481,17 @@ Overclock:
     value: "ENEMY_WEAPON_UP_3\nENEMY_ARMOR_UP_3\nENEMY_VITALS_UP_3\nNO_RECYCLING\nAGGRESSIVE_TACTICS\nRUSH_HOUR_3\nRELEVANT_PERSONNEL_ONLY"
     type: textarea
     mode: lines
+CampaignSettings:
+  ResourceRepository:
+    value: 'https://github.com/megumiss/NIKKEAutoScriptResource'
+    type: input
+    widget: combobox
+    suggestions:
+      - 'https://git.megumiss.top/megumiss/NIKKEAutoScriptResource'
+      - 'https://gitee.com/megumiss/NIKKEAutoScriptResource'
+      - 'https://github.com/megumiss/NIKKEAutoScriptResource'
+  DebugMode: false
+  MissedEnemyScan: false
 AutoTower:
   Enable:
     value: true

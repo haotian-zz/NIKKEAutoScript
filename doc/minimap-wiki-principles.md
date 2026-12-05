@@ -20,13 +20,13 @@ flowchart TD
 
 | 脚本 | 负责的工作 | 不负责的工作 |
 | --- | --- | --- |
-| `dev_tools/minimap_reconstruct.py` | 单章地图采集、跟踪、拼接和诊断 | 战斗、章节解锁、收集物拾取 |
-| `dev_tools/minimap_chapters.py` | OCR 确认章节、倒序切章、导出与批次恢复 | 完成主线后自动解锁下一章 |
-| `dev_tools/wiki_collectibles.py` | 目录／文章解析、缓存、逐项配准调度和标注合并 | 游戏控制 |
+| `dev_tools/campaign/capture/reconstruct.py` | 单章地图采集、跟踪、拼接和诊断 | 战斗、章节解锁、收集物拾取 |
+| `dev_tools/campaign/capture/chapters.py` | OCR 确认章节、倒序切章、导出与批次恢复 | 完成主线后自动解锁下一章 |
+| `dev_tools/campaign/maps/wiki_collectibles.py` | 目录／文章解析、缓存、逐项配准调度和标注合并 | 游戏控制 |
 | `module/campaign/vision/matching.py` | 将 Wiki 小队圆环投影到本地图 | 证明游戏内已拾取 |
 | `module/campaign/map/annotations.py` | 标注格式校验与地图包定位（推图只读这一半） | 写盘、备份、版本冲突恢复 |
-| `dev_tools/annotation_store.py` | 枚举、加载、保存、备份与连通预览 | 标注格式判据（见上一行） |
-| `dev_tools/map_annotator.py` | 标注编辑器的本机服务与命令行入口 | 标注读写实现（见上一行） |
+| `dev_tools/campaign/maps/annotation_store.py` | 枚举、加载、保存、备份与连通预览 | 标注格式判据（见上一行） |
+| `dev_tools/campaign/editor/server.py` | 标注编辑器的本机服务与命令行入口（原脚本路径保留兼容） | 标注读写实现（见上一行） |
 
 这些脚本及原型中的每个 Python 方法、内部辅助函数都有中文 docstring。复杂算法的原有英文说明一并保留；中文说明解释输入所处坐标、拒绝条件或非显然的用途。
 
@@ -104,7 +104,7 @@ flowchart TD
 | `map.json` | 章节、底图哈希、尺寸、坐标约定、变换与采集摘要 |
 | `annotations.json` | 绑定底图哈希的点／线／区域／连接及来源信息 |
 
-静态导出保留已有地图和标注，拒绝覆盖。原型需要额外的 `calibration.json` 与 `validation.json`，由[独立包导入器](../module/campaign/tools/prepare_package.py)生成并核验。
+静态导出保留已有地图和标注，拒绝覆盖。独立实验包需要额外的 `calibration.json` 与 `validation.json`，由[独立包导入器](../module/campaign/tools/prepare_package.py)生成并核验。
 
 ## 8. 章节批量采集与恢复
 
@@ -151,7 +151,7 @@ flowchart TD
 
 保存顺序是：校验 → 比较版本 → 备份旧标注 → 同目录临时文件写入并刷新 → 原子替换。HTTP 服务仅监听本机，保存使用当前会话令牌。进程内锁与版本检查防止同一服务中的并发覆盖；它不是跨多个独立服务实例的数据库事务，避免多服务同时写同一个包。
 
-点、折线、多边形和连接只是几何标注。导航原型目前只读取来源难度匹配的收集点，不会把任意连线自动解释为可通行道路或任务顺序。
+点、折线、多边形和连接只是几何标注。类别与传送关系按地图格式解释，普通标注连线不自动成为可通行道路或任务顺序。
 
 ## 12. 质量指标的含义
 

@@ -151,6 +151,7 @@ class Event(
                 elif task == 'hard_ticket':
                     # 提前买票
                     if self.config.StoryStage_HardTicket and self.config.EventInfo_StoryDifficulty == 'Hard':
+                        # fork 的 story.py 没有 select_only，手动阶段与时间表都通过 EventInfo_StoryPart/Difficulty 生效
                         step('event.tickets', '活动票购买', self.shop, TEMPLATE_SHOP_GEM)
                         self.back_to_event()
                 elif task == 'story':

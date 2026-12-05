@@ -10,6 +10,7 @@ from starlette.staticfiles import StaticFiles
 from module.logger import logger
 from module.webui.security_entry import entry_info, regenerate_entry
 from . import routes_executions
+from . import routes_migration
 from . import (routes_bla, routes_calendar, routes_campaign, routes_config, routes_console, routes_cookie_sync,
                routes_deploy, routes_device,
                routes_instances, routes_logs, routes_maintenance, routes_notify, routes_preview, routes_proxy,
@@ -28,14 +29,17 @@ def create_spa_mount():
 
 
 def mount_api(app):
+    app.add_middleware(routes_migration.MigrationMiddleware)
     routes = [
         Route('/api/security/entry', entry_info, methods=['GET']),
         Route('/api/security/entry/regenerate', regenerate_entry, methods=['POST']),
+        Route('/api/campaign/notice', routes_campaign.notice, methods=['GET']),
         Route('/api/resource', routes_resource.status, methods=['GET']),
         Route('/api/resource/sync', routes_resource.sync, methods=['POST']),
         Route('/api/instances', routes_instances.instances, methods=['GET']),
         Route('/api/instances', routes_instances.create, methods=['POST']),
         Route('/api/avatars', routes_instances.avatar_list, methods=['GET']),
+        Route('/api/instances/migrate', routes_migration.migrate, methods=['POST']),
         Route('/api/instances/import', routes_instances.import_config, methods=['POST']),
         Route('/api/instances/order', routes_instances.reorder, methods=['POST']),
         Route('/api/instances/{name:str}/rename', routes_instances.rename, methods=['POST']),
@@ -95,6 +99,7 @@ def mount_api(app):
         Route('/api/{name:str}/avatar', routes_instances.set_avatar, methods=['POST']),
         Route('/api/{name:str}/export', routes_instances.export, methods=['GET']),
         Route('/api/{name:str}/schema', routes_config.schema, methods=['GET']),
+        Route('/api/{name:str}/event-info', routes_config.event_info, methods=['GET']),
         Route('/api/{name:str}/config', routes_config.config, methods=['GET']),
         Route('/api/{name:str}/config', routes_config.patch_config, methods=['PATCH', 'POST']),
         Route('/api/{name:str}/queue', routes_tasks.queue, methods=['GET']),
@@ -108,7 +113,7 @@ def mount_api(app):
         Route('/api/{name:str}/schedule/reset', routes_schedule.reset_schedule, methods=['POST']),
         Route('/api/{name:str}/schedule/reset-next-run', routes_schedule.reset_next_run, methods=['POST']),
         Route('/api/{name:str}/warehouse', routes_stats.warehouse, methods=['GET']),
-        Route('/api/{name:str}/interception/stats', routes_stats.interception_stats, methods=['GET']),
+        Route('/api/{name:str}/interception/stats', routes_stats.interception_stats, methods=['GET', 'PATCH']),
         Route('/api/{name:str}/interception/import', routes_stats.import_interception, methods=['POST']),
         Route('/api/{name:str}/notify/test', routes_notify.test_notify, methods=['POST']),
         Route('/api/{name:str}/notify/providers', routes_notify.providers, methods=['GET']),
@@ -121,9 +126,12 @@ def mount_api(app):
         Route('/api/{name:str}/bla/login/cancel', routes_bla.login_cancel, methods=['POST']),
         Route('/api/{name:str}/bla/bind', routes_bla.bind_to_bot, methods=['POST']),
         Route('/api/{name:str}/screenshot', routes_preview.screenshot, methods=['GET']),
+        Route('/api/{name:str}/resource', routes_resource.status, methods=['GET']),
+        Route('/api/{name:str}/resource/sync', routes_resource.sync, methods=['POST']),
         Route('/api/{name:str}/campaign', routes_campaign.campaign, methods=['GET']),
         Route('/api/{name:str}/campaign/map/{chapter:int}', routes_campaign.map_image, methods=['GET']),
         Route('/api/{name:str}/scrcpy', routes_preview.scrcpy, methods=['GET']),
+        Route('/api/{name:str}/virtual-display', routes_preview.virtual_display, methods=['GET']),
         Route('/api/{name:str}/task/{task:str}/run', routes_tasks.run_task, methods=['POST']),
         Route('/api/{name:str}/tool/{task:str}/start', routes_tasks.start_tool, methods=['POST']),
         Route('/api/{name:str}', routes_instances.delete, methods=['DELETE']),

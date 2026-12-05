@@ -4,14 +4,23 @@ from module.base.base import ModuleBase
 from module.base.langs import Langs
 from module.base.timer import Timer
 from module.base.utils import point2str
+from module.campaign.vision.red_circle import find_red_circles
 from module.config.account import load_account
 
 # from module.event.event_5.assets import SKIP, TOUCH_TO_CONTINUE
-from module.exception import AccountError, CaptchaRequired, GameServerUnderMaintenance, GameStuckError, GameSystemError
+from module.exception import (
+    AccountError,
+    CaptchaRequired,
+    GameServerUnderMaintenance,
+    GameStart,
+    GameStuckError,
+    GameSystemError,
+)
 from module.handler.assets import *
-from module.handler.red_circle import find_red_circles
 from module.logger import logger
-from module.ui.assets import GOTO_BACK, MAIN_CHECK
+from module.ui.assets import FACILITY_BACK, FACILITY_ENTER, GOTO_BACK, MAIN_CHECK
+
+STUCK_RECOVERY_MINUTES = 3
 
 
 class InfoHandler(ModuleBase):
@@ -29,64 +38,55 @@ class InfoHandler(ModuleBase):
 
         return False
 
-    def handle_login_reward(self):
-        # 添加限速机制 - 检查是否在冷却时间内
+    def handle_login_reward(self, in_login=False):
+        # 收获页也有“获得奖励”，普通导航不能按这段文字领取。
+        if not in_login:
+            return False
+
+        # 完成提示不是页面标识，只在本次领取后的短确认窗口内用于关闭。
+        confirm_timer = getattr(self, '_login_reward_confirm_timer', None)
+        if confirm_timer is not None and not confirm_timer.reached():
+            if not self.appear_any([NO_REWARD, CANNOT_REWARD], offset=30):
+                return False
+
+            close_timer = self.interval_timer.setdefault('LOGIN_REWARD_CLOSE', Timer(1))
+            if not close_timer.reached():
+                return False
+
+            if self.appear(GOTO_BACK, offset=30):
+                if not self.appear_then_click(GOTO_BACK, offset=30, interval=1):
+                    return False
+                logger.info('Close login reward via back button')
+            else:
+                self.device.click_xy(5, 420)
+                logger.info(f'Click {point2str(5, 420)} @ LOGIN_REWARD_CLOSE')
+
+            close_timer.reset()
+            self._login_reward_confirm_timer = None
+            return True
+
+        self._login_reward_confirm_timer = None
+
+        # 仅限制领取文字的 OCR 频率，不阻挡领取后的完成提示检测。
         current_time = time.time()
-        # 5秒冷却时间
         if hasattr(self, '_last_login_reward_check') and current_time - self._last_login_reward_check < 5:
             return False
-
-        # 更新最后检查时间
         self._last_login_reward_check = current_time
 
-        # Daily Login, Memories Spring, Monthly Card, etc.
-        reward = self.appear_text(Langs.CLAIM_ALL) or self.appear_text(Langs.CLAIM_REWARD)
-        if reward:
-            # 重置限速机制，因为有奖励可领取
-            self._last_login_reward_check = 0
-
-            x, y = reward[0], reward[1]
-            logger.info(f'Click {point2str(x, y)} @ {Langs.CLAIM_ALL}/{Langs.CLAIM_REWARD}')
-            self.device.click_xy(x, y)
-
-            reward_done = False
-            confirm_timer = Timer(2, count=3)
-            while 1:
-                self.device.screenshot()
-
-                # 领取完奖励，返回主界面
-                if reward_done:
-                    # 颜色阈值与登录一致取 20。实录 2026-10-29 版本更新后大厅聊天图标蓝通道差 10.1，
-                    # 阈值 10 认不出大厅，一直点空白直到 GameStuck；弹窗遮罩的变暗远大于 20。
-                    if self.appear(MAIN_CHECK, offset=30) and self.appear(MAIN_CHECK, threshold=20):
-                        logger.info('Page arrive: main')
-                        return True
-
-                    if self.appear(GOTO_BACK, offset=30):
-                        if self.appear_then_click(GOTO_BACK, offset=30, interval=1):
-                            logger.info('Back to main page')
-                            continue
-                    else:
-                        # 点击空白页
-                        self.device.click_xy(5, 420)
-                        self.device.sleep(1)
-                        logger.info('Click %s @ CLOSE' % point2str(5, 420))
-                        continue
-
-                # 无奖励可领
-                if self.appear(NO_REWARD, offset=30) or self.appear(CANNOT_REWARD, offset=30):
-                    logger.info('Reward done')
-                    reward_done = True
-                    confirm_timer.clear()
-                    continue
-                else:
-                    if not confirm_timer.started():
-                        confirm_timer.start()
-                    # 超过2秒没有出现无奖励可领，返回点击Reward
-                    if confirm_timer.reached():
-                        return True
-        else:
+        # 登录领奖按钮位于画面底部，局部识别可减少慢设备上的 OCR 耗时。
+        ocr_area = (0, 1000, 720, 1280)
+        reward = self.appear_text(Langs.CLAIM_ALL, area=ocr_area) or self.appear_text(
+            Langs.CLAIM_REWARD, area=ocr_area
+        )
+        if not reward:
             return False
+
+        self._last_login_reward_check = 0
+        x, y = reward[0], reward[1]
+        logger.info(f'Click {point2str(x, y)} @ {Langs.CLAIM_ALL}/{Langs.CLAIM_REWARD}')
+        self.device.click_xy(x, y)
+        self._login_reward_confirm_timer = Timer(2).start()
+        return True
 
     # 阿尼斯的补给品，仅关闭窗口，不抽取
     def handle_anis_supplies(self):
@@ -128,6 +128,38 @@ class InfoHandler(ModuleBase):
 
         return False
 
+    # 伏特骰子
+    def handle_volt_dice(self):
+        dice_cooldown = Timer(3)
+        if self.appear(VOLT_DICE_CHECK, offset=30):
+            while 1:
+                self.device.screenshot()
+                # 结束
+                if self.appear(VOLT_DICE_DONE, offset=30):
+                    while 1:
+                        self.device.screenshot()
+                        if not self.appear(VOLT_DICE_CHECK, offset=30):
+                            break
+                        if self.appear_then_click(VOLT_DICE_CLOSE, offset=30, interval=1):
+                            continue
+                    return True
+                # 收获
+                if self.appear_then_click(REWARD, offset=30, interval=1, static=False):
+                    continue
+                # 点骰子
+                if self.appear(VOLT_DICE_CHECK, offset=30):
+                    if dice_cooldown.reached():
+                        self.device.click_xy(360, 1050)
+                        dice_cooldown.reset()
+                    continue
+
+        return False
+
+    def handle_volt_dice_just_reward(self):
+        if self.appear(VOLT_DICE_CHECK, offset=30) and self.appear_then_click(VOLT_DICE_CLOSE, offset=30, interval=1):
+            return True
+        return False
+
     def handle_reward(self, interval=5):
         if self.appear_then_click(REWARD, offset=(30, 30), interval=interval, static=False):
             return True
@@ -163,10 +195,16 @@ class InfoHandler(ModuleBase):
         return False
 
     def handle_announcement(self):
-        if self.appear(ANNOUNCEMENT_CHECK, offset=(30, 30), threshold=0.74, static=False) and self.appear_then_click(
-            ANNOUNCEMENT, offset=(30, 30), interval=3, threshold=0.74, static=False
-        ):
+        if ANNOUNCEMENT_CHECK.match_with_scale(
+            self.device.image, threshold=0.85, scale_range=(0.75, 1.05)
+        ) and self.appear_then_click(ANNOUNCEMENT, offset=(30, 30), interval=3, threshold=0.85, static=False):
             return True
+
+    def handle_unknown_popup(self):
+        # POPUP_CONFIRM 使用勾选图标，兼容通知弹窗的无阴影文字样式。
+        return self.appear_then_click_any(
+            [POPUP_CONFIRM, CONFIRM_A, CONFIRM_B, CONFIRM_C], offset=(30, 30), interval=3, static=False
+        )
 
     def handle_event_popup(self):
         if self.appear(EVENT_POPUP_CHECK, offset=(30, 30), static=False) and self.appear_then_click(
@@ -187,30 +225,125 @@ class InfoHandler(ModuleBase):
             self.device.sleep(10)
             return True
 
+    def detect_system_error(self):
+        for check in [SYSTEM_ERROR_CHECK, PRODUCT_INFO_ERROR_CHECK, SERVER_DISCONNECTED_CHECK]:
+            if self.appear(check, offset=(30, 30), static=False):
+                return check
+
     def handle_system_error(self):
-        if self.appear(SYSTEM_ERROR_CHECK, offset=(30, 30), static=False):
-            raise GameSystemError('Detected SYSTEM_ERROR_CHECK')
+        check = self.detect_system_error()
+        if check:
+            raise GameSystemError(f'Detected {check.name}')
+
+    @staticmethod
+    def handle_stuck(device):
+        """卡死计时前三分钟，每分钟尝试恢复一次并返回原任务。"""
+        minute = int(device.stuck_timer.current() // 60)
+        if minute <= device.stuck_check_minute or minute > STUCK_RECOVERY_MINUTES:
+            return False
+
+        device.stuck_check_minute = minute
+        device.stuck_recovery_active = True
+        try:
+            handler = InfoHandler(device.config, device=device)
+            check = handler.detect_system_error()
+            if check:
+                logger.warning(f'Recovering {check.name} at stuck minute {minute}')
+                handler.ensure_system_error_closed()
+                device.stuck_recovery_handled = True
+                return True
+
+            handled = bool(handler.ui_additional(check_system_error=False))
+            if handled:
+                device.stuck_recovery_handled = True
+                logger.info(f'Stuck recovery handled current screen at minute {minute}')
+            return handled
+        finally:
+            device.stuck_recovery_active = False
+
+    def ui_additional(self, check_system_error=True):
+        """处理任务等待期间出现的奖励、公告和登录等界面。"""
+        # 前哨基地里认不出的建筑会弹详情面板（返回/进入），先关掉，免得底下的灰色领取字样被误认（fork）
+        if self.appear(FACILITY_BACK, offset=10, threshold=0.9) and self.appear(
+            FACILITY_ENTER, offset=10, threshold=0.9
+        ):
+            return self.appear_then_click(FACILITY_BACK, offset=10, threshold=0.9, interval=1)
+
+        # 前哨基地移动建筑模式下认不出任何页面，先退出来（fork 915a7f4a）
+        if self.handle_outpost_move_mode():
+            return True
+
+        if self.handle_level_up():
+            return True
+
+        if self.handle_reward():
+            return True
+
+        if self.handle_paid_gift():
+            return True
+
+        if self.handle_announcement():
+            return True
+
+        if self.handle_login_reward():
+            return True
+
+        if self.handle_server():
+            raise GameStart
+
+        if self.handle_download():
+            raise GameStart
+
+        if check_system_error and self.handle_system_error():
+            return True
+
+        if self.handle_system_maintenance():
+            return True
+
+        if self.appear(LOGIN_PAGE_CHECK, offset=(30, 30)):
+            raise GameStart
+
+        if self.appear(LOGO_PAGE_CHECK, offset=(30, 30)):
+            raise GameStart
+
+        if self.handle_login():
+            return True
+
+        if self.handle_unknown_popup():
+            return True
+
+        return False
 
     def ensure_system_error_closed(self):
-        self.device.stuck_record_clear()
+        """立即关闭错误弹窗，最多等待 60 秒返回主页或登录页。"""
+        if not self.device.stuck_recovery_active:
+            self.device.stuck_record_clear()
         self.device.click_record_clear()
-        timeout = Timer(60, count=60).start()
+        recovery_timeout = Timer(60, count=60).start()
 
         while 1:
+            # 恢复过程有独立超时，恢复中的截图不再触发嵌套卡死检查。
+            if not self.device.stuck_recovery_active:
+                self.device.stuck_record_clear()
             self.device.screenshot()
 
-            if timeout.reached():
-                raise GameStuckError('System error recovery timed out waiting for main page')
+            if recovery_timeout.reached():
+                raise GameStuckError('System error recovery timed out waiting for main or login page')
 
-            if self.appear(SYSTEM_ERROR_CHECK, offset=(30, 30), static=False):
-                self.appear_then_click(CONFIRM_B, offset=(30, 30), interval=3, static=False)
+            if self.detect_system_error():
+                self.handle_unknown_popup()
                 continue
 
             # 弹窗下的主页仍可能匹配模板，需同时检查颜色，确认遮罩已经消失。
-            if self.appear(MAIN_CHECK, offset=30) and self.appear(MAIN_CHECK, threshold=20):
-                self.device.stuck_record_clear()
+            returned_to_main = self.appear(MAIN_CHECK, offset=30) and self.appear(MAIN_CHECK, threshold=20)
+            returned_to_login = self.appear_any(
+                [LOGIN_PAGE_CHECK, LOGO_PAGE_CHECK, LOGIN_CHECK, LOGIN_CHECK_B], offset=(30, 30)
+            )
+            if returned_to_main or returned_to_login:
+                if not self.device.stuck_recovery_active:
+                    self.device.stuck_record_clear()
                 self.device.click_record_clear()
-                logger.info('Returned to main after system error')
+                logger.info('System error recovery completed')
                 return
 
     def handle_system_maintenance(self):
@@ -232,36 +365,24 @@ class InfoHandler(ModuleBase):
             logger.info('Login success')
 
     def calculate_click_position(
-        self,
-        x,
-        y,
-        template_type='CENTER',
-        k=0.55,
-        x_center=360,
-        screen_width=720,
-        screen_height=1280,
-        y_k=0.565,
-        y_threshold=562,
+        self, x, y, template_type='CENTER', k=0.4, x_center=360, screen_width=720, screen_height=1280
     ):
         """
         计算瞄准补偿后的点击位置，兼容旧圆弧模板的额外偏移
         Args:
             x, y: 原始识别坐标
             template_type: 'CENTER' 为圆心，旧模板可为 'TOP', 'RIGHT', 'LEFT'
-            k: 水平向中心收缩的比例，左右共用
+            k: 动态偏移系数
             x_center: 屏幕中心 x
             screen_width: 屏幕宽度
             screen_height: 屏幕高度
-            y_k: 低位目标向上补偿的比例，0 为禁用
-            y_threshold: 纵向补偿起点，默认对应 720×1280 截图
         Returns:
-            (x_click, y_click, dx): 点击坐标和水平动态偏移值
+            (x_click, y_click, dx): 点击坐标和动态偏移值
         """
         # 动态偏移
         dx = k * (x_center - x)
         x_click = x + dx
-        # 场景上移量取决于按住位置；逆解后的补偿比例为 1.3 / (1 + 1.3)。
-        y_click = y - y_k * max(0, y - y_threshold)
+        y_click = y
 
         # 根据模板类型增加额外偏移
         if template_type == 'TOP':
@@ -284,6 +405,7 @@ class InfoHandler(ModuleBase):
         return int(round(x_click)), int(round(y_click)), dx
 
     def handle_red_circles(self):
+        """检测战斗区域内的红黄同心红圈，处理覆盖率最高的候选目标。"""
         circles = find_red_circles(self.device.image)
         if not circles:
             return False
@@ -291,7 +413,7 @@ class InfoHandler(ModuleBase):
         x, y = circles[0]
         logger.info(f'Red circle center: ({x}, {y})')
         x_click, y_click, dx = self.calculate_click_position(x, y)
-        logger.info('Click %s @ RED_CIRCLE (dx=%.2f, dy=%.2f)' % (point2str(x_click, y_click), dx, y_click - y))
+        logger.info('Click %s @ RED_CIRCLE (dx=%.2f)' % (point2str(x_click, y_click), dx))
         self.device.long_click_xy(x_click, y_click, 1)
         self.device.sleep(0.5)
         return True

@@ -16,7 +16,7 @@ source = (ROOT / 'module/daily_recruit/daily_recruit.py').read_text(encoding='ut
 tree = ast.parse(source)
 cls = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'DailyRecruit'][0]
 methods = [node for node in cls.body if isinstance(node, ast.FunctionDef)
-           and node.name in ('social_point_recruit', 'close_notice_popup')]
+           and node.name in ('social_point_recruit', 'close_notice_popup', 'handle_social_recruit_result')]
 constants = {node.targets[0].id: ast.literal_eval(node.value) for node in tree.body
              if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
              and node.targets[0].id.startswith('SOCIAL_')}
@@ -58,6 +58,7 @@ exec(compile(ast.Module(body=methods, type_ignores=[]), 'daily_recruit', 'exec')
 class FakeRecruit:
     social_point_recruit = namespace['social_point_recruit']
     close_notice_popup = namespace['close_notice_popup']
+    handle_social_recruit_result = namespace['handle_social_recruit_result']
 
     def __init__(self, points=10, click_does_nothing=False):
         # page：招募页；popup：资金不足弹窗；skip：抽卡动画；result：结果页

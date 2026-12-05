@@ -243,12 +243,12 @@
       "help": "进入所选地图并自动推进；遇到无法确认的页面、战败或执行上限时停止，详情见执行简报。"
     },
     "AutoMainStory": {
-      "name": "自动主线剧情",
-      "help": "请先进入主线地图页面。仅支持 PC 客户端，分辨率为 1776×999。"
+      "name": "自动主线",
+      "help": "自动推进主线，支持普通/困难，全自动。"
     },
     "AutoMainCollectible": {
       "name": "自动主线收集品",
-      "help": "请先进入主线地图页面。仅支持 PC 客户端，分辨率为 1776×999。"
+      "help": "自动捡主线地图小垃圾，全自动。"
     },
     "AutoTower": {
       "name": "自动爬塔",
@@ -257,6 +257,10 @@
     "SemiCombat": {
       "name": "半自动点击",
       "help": ""
+    },
+    "InterceptionTest": {
+      "name": "异常拦截战测试",
+      "help": "从异常拦截战的战前界面点击模拟战，到结算界面后结束。"
     },
     "Highlights": {
       "name": "花絮鉴赏",
@@ -396,6 +400,20 @@
       "help": "在 Android 内创建 720x1280@240dpi 虚拟屏幕并直接读取画面，不修改真机主屏分辨率，推荐优先使用。Windows、Linux 和 ARM Linux 共用同一实现；主机只需可用的 ADB。开启后模拟器设置中的截图方案与控制方式不生效：截图直接读取虚拟屏幕画面，控制固定使用 ADB。",
       "True": "True",
       "False": "False"
+    },
+    "VirtualDisplayId": {
+      "name": "虚拟屏幕 ID",
+      "help": "由 NKAS 自动生成并保存，用于在日志和 Android 显示列表中识别这个实例。它不是 Android 运行时分配的数字 displayId，虚拟屏幕重建后数字 displayId 仍可能变化。"
+    },
+    "AutoUnlock": {
+      "name": "启用自动解锁",
+      "help": "连接设备和启动游戏前，通过 ADB 自动点亮屏幕、上滑并输入下方密码解锁",
+      "True": "True",
+      "False": "False"
+    },
+    "Password": {
+      "name": "锁屏密码",
+      "help": "纯数字按 PIN 码逐位发送数字键，其他按混合密码输入；留空表示无密码（上滑即可解锁）。不支持图案解锁。\n为避免连续输错触发系统锁定，每次解锁只尝试一次，失败后请求人工接管。\n密码加密保存在本机，不写入配置文件"
     }
   },
   "Scrcpy": {
@@ -451,7 +469,7 @@
     },
     "Screens": {
       "name": "多屏幕模式",
-      "help": "开启后支持游戏窗口在副屏/虚拟屏幕上运行，还需要手动选择游戏窗口目标屏幕；开启「启用VDD虚拟屏幕」时会自动开启该选项"
+      "help": "开启后支持游戏窗口在副屏上运行，还需要手动选择游戏窗口目标屏幕"
     },
     "ScreenNumber": {
       "name": "游戏窗口目标屏幕",
@@ -502,7 +520,7 @@
     },
     "VddType": {
       "name": "虚拟屏幕类型",
-      "help": "ParsecVDD（推荐）：手动安装官方 ParsecVDD 驱动 https://github.com/nomi-san/parsec-vdd/releases/download/v0.45.1/ParsecVDisplay-v0.45-setup.exe ，安装完成后右键任务栏的 ParsecDisplay 图标，取消勾选「选项 → 开机启动」并点击「退出」；\nMttVDD：需要手动安装官方 MttVDD 驱动 https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.5.2/Virtual.Display.Driver-v25.05.03-setup-x64.exe，安装驱动后，打开系统显示设置，选择出现的新屏幕，将其分辨率设为 1920x1080、竖屏。",
+      "help": "ParsecVDD（推荐）：手动安装官方 ParsecVDD 驱动 https://github.com/nomi-san/parsec-vdd/releases/download/v0.45.1/ParsecVDisplay-v0.45-setup.exe ，安装完成后右键任务栏的 ParsecDisplay 图标，**取消勾选「选项 → 开机启动」并点击「退出」**；\nMttVDD：需要手动安装官方 MttVDD 驱动 https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.5.2/Virtual.Display.Driver-v25.05.03-setup-x64.exe，安装驱动后，打开系统显示设置，选择出现的新屏幕，将其分辨率设为 1920x1080、竖屏。",
       "parsecvdd": "ParsecVDD",
       "mttvdd": "MttVDD"
     },
@@ -1134,6 +1152,12 @@
       "event_20261203": "A.C.P.U.! HO HO HOLD IT!",
       "event_20261119": "SKY ON THE ROCK"
     },
+    "ManualStage": {
+      "name": "手动设置阶段",
+      "help": "开启后可修改下方活动章节和章节难度；关闭后恢复时间表或活动默认配置。切换活动时自动关闭，不会强制解锁游戏内阶段。",
+      "True": "True",
+      "False": "False"
+    },
     "StoryPart": {
       "name": "活动章节",
       "help": "",
@@ -1405,6 +1429,24 @@
     "ModifierList": {
       "name": "超频选项",
       "help": "仅支持所有的通用选项：\nENEMY_WEAPON_UP_1/2/3: 敌方武器升级I/II/III\nENEMY_ARMOR_UP_1/2/2: 敌方护甲升级I/II/III\nENEMY_VITALS_UP_1/2/3: 敌方生命值升级I/II/III\nNO_RECYCLING: 禁用循环室\nAGGRESSIVE_TACTICS: 好战型战术\nRUSH_HOUR_1/2/3: 尖峰时刻I/II/III\nRELEVANT_PERSONNEL_ONLY: 禁止无关人员进入\n默认选项为敌方武器升级III、敌方护甲升级III、敌方生命值升级III、禁用循环室、好战型战术、尖峰时刻III、禁止无关人员进入，\n总计25倍率，每行填写一个，如果练度不够可以根据实际情况减少\n如果超频主页显示的最高记录值和下方填入的总倍率值相等或更高，则会跳过超频"
+    }
+  },
+  "CampaignSettings": {
+    "_info": {
+      "name": "推图设置",
+      "help": ""
+    },
+    "ResourceRepository": {
+      "name": "同步地址",
+      "help": "仅 Git 源同步时使用。"
+    },
+    "DebugMode": {
+      "name": "调试模式",
+      "help": "默认关闭。开启后保存每次推图的截图、事件记录和离线回放，用于排查问题。\n保存路径：log/campaign/<难度>_<章节>/runs/<时间戳>_<随机后缀>/\n任务结束后，打开该目录中的 index.html 查看回放。"
+    },
+    "MissedEnemyScan": {
+      "name": "Boss 前遗漏补扫",
+      "help": "默认关闭。开启后，在 Boss 前检查章节敌人进度，并补扫当前区域的未覆盖道路以查找遗漏敌人。不是很稳定，不建议开启。"
     }
   },
   "AutoTower": {

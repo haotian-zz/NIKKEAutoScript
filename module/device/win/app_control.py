@@ -117,6 +117,10 @@ class AppControl(WinClient, Login):
         #     else None
         # )
 
+        # VDD 的多屏幕模式和屏幕序号只覆盖当前设备进程，不写回用户的手动屏幕配置。
+        if self.config.Vdd_VddScreen:
+            self.config.PCClient_Screens = True
+
         # VDD 虚拟屏：自动管理时启用并等待其出现
         # 开启 VddScreen 后不再使用手动选择的屏幕序号，改为运行时自动定位
         # （回填只作用于内存，不落盘）
@@ -124,7 +128,7 @@ class AppControl(WinClient, Login):
         try:
             if self.config.Vdd_VddScreen:
                 if self.config.Vdd_VddAutoManage:
-                    screen_n = vdd_auto_start(self.config)
+                    screen_n = vdd_auto_start(self.config, self.target_resolution)
                     # From this point on, this device owns the auto-managed VDD
                     # lifecycle and must release it if initialization fails.
                     vdd_auto_started = True
@@ -138,9 +142,10 @@ class AppControl(WinClient, Login):
                     logger.error('Failed to locate an independent VDD screen; refusing to use the physical display')
                     raise RequestHumanTakeover
 
-            # 设置屏幕方向
-            if self.config.PCClient_ScreenRotate and self.target_resolution[0] < self.target_resolution[1]:
-                self.screen_rotate(self.config.PCClient_ScreenNumber, 1)
+            # 手动旋转按任务方向设置，横屏任务也需要从之前的竖屏状态恢复
+            if self.config.PCClient_ScreenRotate:
+                orientation = 1 if self.target_resolution[0] < self.target_resolution[1] else 0
+                self.screen_rotate(self.config.PCClient_ScreenNumber, orientation)
                 time.sleep(3)
 
             self.language = self.config.Client_Language

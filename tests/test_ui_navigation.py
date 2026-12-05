@@ -6,8 +6,11 @@ import unittest
 from unittest.mock import Mock
 
 
-source = ast.parse((Path(__file__).resolve().parents[1] / 'module/ui/ui.py').read_text(encoding='utf-8'))
-method = next(node for node in ast.walk(source)
+ROOT = Path(__file__).resolve().parents[1]
+source = ast.parse((ROOT / 'module/ui/ui.py').read_text(encoding='utf-8'))
+# 合上游后 ui_additional 搬到了 InfoHandler
+handler_source = ast.parse((ROOT / 'module/handler/info_handle.py').read_text(encoding='utf-8'))
+method = next(node for node in ast.walk(handler_source)
               if isinstance(node, ast.FunctionDef) and node.name == 'ui_additional')
 
 
@@ -31,29 +34,22 @@ class NavigationPopupTests(unittest.TestCase):
                     handler.handle_reward.assert_called_once()
 
 
-    def test_known_dispatch_or_outpost_page_does_not_click_gray_login_claim(self):
-        """实录 2026-10-24：防御前哨奖励页的「获得奖励」也不是登录奖励弹窗。"""
-        for current in ('commission', 'outpost', 'reward', 'login-reward'):
-            with self.subTest(current=current):
-                ns = dict(FACILITY_BACK='back', FACILITY_ENTER='enter', LOGIN_PAGE_CHECK='login',
-                          LOGO_PAGE_CHECK='logo', CONFIRM_A='a', CONFIRM_B='b', CONFIRM_C='c',
-                          page_commission=SimpleNamespace(check_button='commission'),
-                          page_outpost=SimpleNamespace(check_button='outpost'),
-                          page_reward=SimpleNamespace(check_button='reward'))
-                exec(compile(ast.Module(body=[method], type_ignores=[]), 'ui_additional', 'exec'), ns)
-                handler = Mock()
-                for name in ('handle_outpost_move_mode', 'handle_level_up', 'handle_reward', 'handle_paid_gift',
-                             'handle_announcement',
-                             'handle_server', 'handle_download', 'handle_system_error',
-                             'handle_system_maintenance', 'handle_login', 'appear_then_click'):
-                    getattr(handler, name).return_value = False
-                handler.handle_login_reward.return_value = True
-                handler.appear.side_effect = lambda button, **kw: button == current
-                ns['ui_additional'](handler)
-                if current == 'login-reward':
-                    handler.handle_login_reward.assert_called_once()
-                else:
-                    handler.handle_login_reward.assert_not_called()
+    def test_navigation_never_claims_gray_login_reward(self):
+        """实录 2026-10-24：防御前哨奖励页的「获得奖励」也不是登录奖励弹窗。
+
+        上游把登录奖励限定在登录流程（in_login=True）里领，普通导航调用直接返回 False。
+        """
+        reward = next(node for node in ast.walk(handler_source)
+                      if isinstance(node, ast.FunctionDef) and node.name == 'handle_login_reward')
+        ns = {}
+        exec(compile(ast.Module(body=[reward], type_ignores=[]), 'handle_login_reward', 'exec'), ns)
+        handler = Mock()
+        self.assertFalse(ns['handle_login_reward'](handler))
+        handler.appear_text.assert_not_called()
+        calls = [n for n in ast.walk(method) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                 and n.func.attr == 'handle_login_reward']
+        self.assertTrue(calls)
+        self.assertTrue(all(not n.args and not n.keywords for n in calls))
 
 
 class NavigationHomeFallbackTests(unittest.TestCase):
@@ -99,7 +95,7 @@ class NavigationHomeFallbackTests(unittest.TestCase):
                          WaitGuard=lambda *a, **kw: SimpleNamespace(check=check_guard))
         exec(compile(ast.Module(body=[method], type_ignores=[]), 'ui_goto', 'exec'), namespace)
         ui = SimpleNamespace(ui_pages=[main, target], device=SimpleNamespace(screenshot=screenshot, click=click),
-                             appear=appear, appear_then_click=click_home, ui_additional=lambda: False,
+                             appear=appear, appear_then_click=click_home, ui_additional=lambda: False, ui_is_loading=lambda: False,
                              ui_page_appear=lambda page, **kw: appear(page.check_button, **kw))
         namespace['ui_goto'](ui, target)
         return clicks

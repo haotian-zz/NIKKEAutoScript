@@ -17,7 +17,7 @@ class ManualConfig:
        BlaDaily > BlaCDK > BlaExchange >
        WarehouseStats > SpecialArenaWatch >
        Notify >
-       AutoPush > AutoTower > SemiCombat > Highlights > BlaCDKManual > ScreenRotate > UpdateHosts
+       AutoPush > AutoTower > SemiCombat > InterceptionTest > Highlights > BlaCDKManual > ScreenRotate > UpdateHosts
        """
 
     GENERAL_SHOP_PRIORITY = """GRATIS"""

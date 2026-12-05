@@ -6,7 +6,8 @@
 - `gui.py`：Web UI 启动入口（Uvicorn）
 
 配置与运行时文件在 `config/`；模板图与多语言资源在 `assets/`（如 `assets/zh-CN/event_dated/...`）；日志与错误截图在 `log/`。  
-运行地图等资源来自独立仓库 NIKKEAutoScriptResource（部署设置 `ResourceRepository`），按需同步到 `data/resources/`（不提交，`maps/` 为章节地图）；`data/chapter_maps/local/` 为本地采集、原始包与实验数据。
+运行地图等资源来自独立仓库 NIKKEAutoScriptResource，按 `UpdateSource` 经 `ResourceRepository` 或 Mirror酱按需同步到 `data/resources/`（不提交，`maps/` 为章节地图，`models/campaign/` 为推图模型与元数据）；`data/chapter_maps/local/` 为本地采集、原始包与实验数据。
+自动推图开发工具集中在 `dev_tools/campaign/`，按采集标定（`capture/`）、地图数据（`maps/`）、视觉数据（`vision/`）和本机编辑器（`editor/`）划分；根目录不再保留旧脚本入口，调用方统一使用分类后的模块路径。
 桌面 Tauri 2 工程位于 `webapp/`；Vue SPA 位于 `webui/`，由 Python 后端托管。  
 SPA 源码结构：`webui/src/views/`（按页面拆分）、`webui/src/stores/`（Pinia 共享状态）、`webui/src/composables/`（Tauri 壳、文本域等复用逻辑）、`webui/src/components/`（壳与通用组件）；`App.vue` 只是布局壳，按路由切换视图。
 
@@ -71,7 +72,7 @@ Python 使用 4 空格缩进，单行不超过 120 字符，字符串优先单�
 - 日志习惯：关键流程用 `logger.hr` 标阶段，分支结果用 `logger.info/warning`，异常路径保留足够上下文便于复现。
 
 ## 测试规范
-默认不编写或新增测试代码；只有用户明确要求，或当前任务确实必须新增测试代码时，才在最小必要范围内添加。此限制不影响运行现有测试、语法检查、构建及下述验证。
+默认不编写或新增测试代码；只有用户明确要求，或当前任务确实必须新增测试代码时，才在最小必要范围内添加。此限制不影响语法检查、构建及下述验证。
 
 按受影响的模块选择检查，跨模块改动合并对应要求；以下为唯一验证清单。
 
@@ -80,12 +81,12 @@ Python 使用 4 空格缩进，单行不超过 120 字符，字符串优先单�
 | 改动范围 | 必要检查 |
 | --- | --- |
 | 纯文档（含 AGENTS.md），不修改应用源码或构建输入 | 核对内容、引用路径和 `git diff --check`；不触发应用构建 |
-| Python 源码 | 对改动的 `.py` 文件执行 `python -m py_compile`，并进行相关路径的运行验证；目前没有完整的 Python 单元测试体系 |
-| 桌面壳源码或构建配置 | 在 `webapp/` 执行 `yarn test` 和 `yarn run compile` |
+| Python 源码 | 对改动的 `.py` 文件执行 `python -m py_compile`，并进行相关路径的运行验证；目前不保留自动化测试代码 |
+| 桌面壳源码或构建配置 | 在 `webapp/` 执行 `yarn run compile` |
 | SPA 源码或构建配置 | 在 `webui/` 执行 `yarn run build`，交互变化验证相关页面流程 |
 | OCR/模板资源 | 提供可复现的游戏内验证路径，覆盖受影响的语言资源 |
 
-桌面开发可先用 `yarn run check` 快速反馈；相同 target/features 的检查已由测试或构建覆盖时不重复执行，不同配置仍需单独验证。检查通过后，仅在相关输入变更、新失败或尚未覆盖的风险出现时重跑。无法完成的必要验证应说明原因，不把构建通过当作游戏内验证完成。
+桌面开发可先用 `yarn run check` 快速反馈；相同 target/features 的检查已由构建覆盖时不重复执行，不同配置仍需单独验证。检查通过后，仅在相关输入变更、新失败或尚未覆盖的风险出现时重跑。无法完成的必要验证应说明原因，不把构建通过当作游戏内验证完成。
 
 ## 提交与合并请求规范
 提交信息保持简短、祈使语气，历史中常用中文，数据更新常带 `ZH:` 前缀。示例：

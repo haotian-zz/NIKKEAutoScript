@@ -3,6 +3,7 @@ import typing as t
 from copy import deepcopy
 from datetime import datetime
 from functools import cached_property
+from filelock import FileLock
 
 from module.config.utils import read_file, filepath_config, deep_get, parse_value, filepath_args, deep_set, deep_iter, \
     write_file, filepath_argument, data_to_type, path_to_arg, filepath_code, deep_default
@@ -10,6 +11,7 @@ from deploy.utils import DEPLOY_TEMPLATE, poor_yaml_read, poor_yaml_write
 from module.base.timer import timer
 from module.config.deep import deep_default, deep_get, deep_iter, deep_pop, deep_set
 from module.config.env import IS_ON_PHONE_CLOUD
+from module.config.event_stage import resolve_event_stage
 from module.config.manual_config import ManualConfig
 from module.config.server import VALID_CHANNEL_PACKAGE, VALID_PACKAGE
 from module.config.utils import *
@@ -27,6 +29,28 @@ class GeneratedConfig:
     Auto generated configuration
     """
 '''.strip().split('\n')
+
+VIRTUAL_DISPLAY_ID_KEY = 'Emulator.PhysicalDevice.VirtualDisplayId'
+LEGACY_VIRTUAL_DISPLAY_ID_KEY = 'NKAS.PhysicalDevice.VirtualDisplayId'
+VIRTUAL_DISPLAY_ID_PATTERN = re.compile(r'^[a-z0-9]{12}$')
+
+
+def ensure_virtual_display_id(data):
+    """Return a persistent, shell-safe identity for one NKAS virtual display."""
+    value = str(deep_get(data, keys=VIRTUAL_DISPLAY_ID_KEY, default='') or '').strip().lower()
+    if not VIRTUAL_DISPLAY_ID_PATTERN.fullmatch(value):
+        value = str(deep_get(data, keys=LEGACY_VIRTUAL_DISPLAY_ID_KEY, default='') or '').strip().lower()
+        if not VIRTUAL_DISPLAY_ID_PATTERN.fullmatch(value):
+            value = random_id(12)
+    deep_set(data, keys=VIRTUAL_DISPLAY_ID_KEY, value=value)
+    deep_pop(data, keys=LEGACY_VIRTUAL_DISPLAY_ID_KEY)
+    return value
+
+
+def renew_virtual_display_id(data):
+    deep_pop(data, keys=VIRTUAL_DISPLAY_ID_KEY)
+    deep_pop(data, keys=LEGACY_VIRTUAL_DISPLAY_ID_KEY)
+    return ensure_virtual_display_id(data)
 
 
 class ConfigGenerator:
@@ -397,9 +421,14 @@ class ConfigUpdater:
         # Update to latest event
         if not is_template:
             for task, event in zip(['Event', 'Event2'], ManualConfig.EVENTS):
+                info = deep_get(new, f'{task}.EventInfo')
+                if deep_get(old, f'{task}.EventInfo.Event') != event.get('event_id'):
+                    info['ManualStage'] = False
+                info['Event'] = event.get('event_id')
+                stage = resolve_event_stage(event, manual=info)
                 deep_set(new, keys=f'{task}.EventInfo.Event', value=event.get('event_id'))
-                deep_set(new, keys=f'{task}.EventInfo.StoryPart', value=event.get('story_part'))
-                deep_set(new, keys=f'{task}.EventInfo.StoryDifficulty', value=event.get('story_difficulty'))
+                deep_set(new, keys=f'{task}.EventInfo.StoryPart', value=stage.story_part)
+                deep_set(new, keys=f'{task}.EventInfo.StoryDifficulty', value=stage.story_difficulty)
             new = self.config_redirect(old, new)
         new = self._override(new)
 
@@ -488,12 +517,6 @@ class ConfigUpdater:
             # for arg in deep_get(self.args, keys='NAKS.DropRecord', default={}).keys():
             #     remove_drop_save(arg)
 
-        # 启用虚拟屏幕(VDD)时强制打开多屏幕模式：VDD 会额外挂一块屏，多屏幕模式关闭时
-        # pyautogui 截图与窗口坐标只按主屏计算，窗口落在虚拟屏上必然截不到。
-        # 只单向开启、不反向关闭，避免覆盖「多屏但不跑 VDD」场景下用户自己的设置。
-        if deep_get(data, keys='PCClient.Vdd.VddScreen', default=False):
-            deep_set(data, keys='PCClient.PCClient.Screens', value=True)
-
         # 港澳台客户端只有单区服，游戏区服固定为自动
         if deep_get(data, keys='PCClient.PCClientInfo.Client', default='intl') == 'hmt':
             deep_set(data, keys='PCClient.PCClientInfo.GameWorld', value='auto')
@@ -515,16 +538,18 @@ class ConfigUpdater:
             key[-1] = key[-1].replace("Value", "Record")
             yield ".".join(key), datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-        # 打开虚拟屏幕(VDD)的同时写入多屏幕模式，配置文件当场就是可用状态，
-        # 不用等下一次读取才被 _override 补上。
-        if key == "PCClient.Vdd.VddScreen" and value:
-            yield "PCClient.PCClient.Screens", True
-
         # 港澳台客户端只有单区服，切换客户端时把游戏区服拉回自动
         if key == "PCClient.PCClientInfo.Client" and value == 'hmt':
             yield "PCClient.PCClientInfo.GameWorld", 'auto'
 
     def read_file(self, config_name, is_template=False):
+        if is_template:
+            return self._read_file(config_name, is_template=True)
+        # File read/write locks alone leave a race between generation and persistence.
+        with FileLock(f'{filepath_config(config_name)}.virtual_display_id.lock'):
+            return self._read_file(config_name)
+
+    def _read_file(self, config_name, is_template=False):
         """
         Read and update config file.
 
@@ -537,6 +562,9 @@ class ConfigUpdater:
         """
         filepath = filepath_config(config_name)
         old = read_file(filepath)
+        previous = deepcopy(old)
+        if not is_template:
+            ensure_virtual_display_id(old)
         new = self.config_update(old, is_template=is_template)
         # The updated config did not write into file, although it doesn't matters.
         # Commented for performance issue
@@ -546,9 +574,15 @@ class ConfigUpdater:
         if not is_template and os.path.exists(filepath):
             # Persist latest event to config file, so the file itself stays
             # up to date without waiting for the scheduler to run
-            dirty = False
+            dirty = old != previous
+            virtual_display_id = str(deep_get(old, VIRTUAL_DISPLAY_ID_KEY, default='') or '').strip().lower()
+            if not VIRTUAL_DISPLAY_ID_PATTERN.fullmatch(virtual_display_id):
+                virtual_display_id = ensure_virtual_display_id(old)
+                dirty = True
+            deep_set(old, VIRTUAL_DISPLAY_ID_KEY, virtual_display_id)
+            deep_set(new, VIRTUAL_DISPLAY_ID_KEY, virtual_display_id)
             for task in ['Event', 'Event2']:
-                for arg in ['Event', 'StoryPart', 'StoryDifficulty']:
+                for arg in ['Event', 'ManualStage', 'StoryPart', 'StoryDifficulty']:
                     key = f'{task}.EventInfo.{arg}'
                     value = deep_get(new, key)
                     if value is not None and deep_get(old, key) != value:

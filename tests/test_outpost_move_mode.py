@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 STORY_SOURCE = (ROOT / 'module/outpost/outpost_story.py').read_text(encoding='utf-8')
-UI_SOURCE = (ROOT / 'module/ui/ui.py').read_text(encoding='utf-8')
+UI_SOURCE = (ROOT / 'module/handler/info_handle.py').read_text(encoding='utf-8')  # 合上游后 ui_additional 在 InfoHandler
 ASSETS_SOURCE = (ROOT / 'module/handler/assets.py').read_text(encoding='utf-8')
 CANCEL_AREA = (276, 1192, 404, 1230)
 
@@ -109,7 +109,7 @@ class MoveModeRecoveryTest(unittest.TestCase):
         self.assertEqual(runner.clicks, ['OUTPOST_MOVE_CANCEL'])
 
     def test_ui_additional_handles_move_mode(self):
-        method = class_methods(UI_SOURCE, 'UI', ('ui_additional',))[0]
+        method = class_methods(UI_SOURCE, 'InfoHandler', ('ui_additional',))[0]
         calls = {n.func.attr for n in ast.walk(method) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
         self.assertIn('handle_outpost_move_mode', calls)
 

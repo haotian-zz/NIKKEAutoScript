@@ -22,6 +22,9 @@ from module.simulation_room.assets import AUTO_BURST, AUTO_SHOOT, END_FIGHTING, 
 from module.ui.assets import (
     ARK_CHECK_UNDERGROUND,
     ARK_GOTO_INTERCEPTION,
+    FIGHT_QUICKLY_FIGHT,
+    FIGHT_QUICKLY_MAX,
+    FIGHT_QUICKLY_MIN,
     INTERCEPTION_CHECK,
     SPECIAL_INTERCEPTION_CHECK,
 )
@@ -160,6 +163,7 @@ class Interception(UI):
         # 使用的队伍
         teamindex = getattr(self.config, f'InterceptionTeam_{boss}') - 1
         load_check_timer = Timer(1, count=3)
+        max_clicks = 0
         while 1:
             self.device.screenshot()
 
@@ -184,8 +188,24 @@ class Interception(UI):
                 )
                 and self.appear_then_click(BATTLE_QUICKLY, threshold=10)
             ):
+                if end_fighting:
+                    self.device.stuck_record_clear()
                 end_fighting = False
                 self.device.sleep(1)
+                continue
+
+            # 快速战斗次数 max
+            if max_clicks < 3 and self.appear_then_click(FIGHT_QUICKLY_MAX, offset=30, threshold=0.9):
+                max_clicks += 1
+                self.device.sleep(0.3)
+                continue
+
+            # 确认快速战斗
+            if (
+                max_clicks >= 3
+                and self.appear(FIGHT_QUICKLY_MIN, offset=30, threshold=0.99)
+                and self.appear_then_click(FIGHT_QUICKLY_FIGHT, offset=30, interval=1, static=False)
+            ):
                 continue
 
             #  开启了只快速战斗
@@ -199,6 +219,8 @@ class Interception(UI):
                 return
 
             if self.appear_then_click(BATTLE, threshold=25, interval=1):
+                if end_fighting:
+                    self.device.stuck_record_clear()
                 end_fighting = False
                 continue
 
@@ -216,6 +238,8 @@ class Interception(UI):
             if self.appear(END_FIGHTING, offset=30):
                 # 结算按钮可能短暂漏检，直到发起下一场战斗前只记录一次掉落。
                 if not end_fighting:
+                    # PC 点击不刷新卡死计时；每场首次结算才重置，避免累计耗时或卡在结算页时误刷新。
+                    self.device.stuck_record_clear()
                     saved_path = self.save_drop_image(self.device.image, self.config.Interception_DropScreenshotPath)
                     if saved_path:
                         logger.info(f'Save drop image to: {saved_path}')

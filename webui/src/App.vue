@@ -23,6 +23,7 @@ import LogsView from './views/LogsView.vue'
 import ManageView from './views/ManageView.vue'
 import OverviewView from './views/OverviewView.vue'
 import ExecutionsView from './views/ExecutionsView.vue'
+import ScreenPreviewHost from './components/ScreenPreviewHost.vue'
 import ScheduleView from './views/ScheduleView.vue'
 import SettingsView from './views/SettingsView.vue'
 import TaskView from './views/TaskView.vue'
@@ -134,7 +135,7 @@ onBeforeUnmount(() => {
                  user's language, keep the raw git error as detail. -->
             <template v-else-if="notice.key === 'auto_update_failed'">
               <p>{{ t('启动时的自动更新未成功，已跳过更新并继续使用当前版本。') }}</p>
-              <p v-if="notice.data.error" class="notice-error-detail">{{ notice.data.error }}</p>
+              <pre v-if="notice.data.error" class="notice-error-detail">{{ notice.data.error }}</pre>
             </template>
             <p v-else>{{ notice.data.content || notice.data.error || t('有新的系统通知。') }}</p>
           </div>
@@ -165,6 +166,7 @@ onBeforeUnmount(() => {
     </button>
     <div v-if="mobileNav" class="mobile-scrim" @click="mobileNav = ''"></div>
     <div v-if="backendDown" class="backend-down"><div class="backend-down-card">{{ t('后端连接中断，正在等待恢复…') }}</div></div>
+    <ScreenPreviewHost />
     <AnnouncementCenter />
     <AppModal />
     <BlaLoginModal />

@@ -36,6 +36,9 @@ class GeneratedConfig:
     PhysicalDevice_Enable = False  # True, False
     PhysicalDevice_AutoRestoreResolution = True  # True, False
     PhysicalDevice_VirtualDisplay = False  # True, False
+    PhysicalDevice_VirtualDisplayId = None
+    PhysicalDevice_AutoUnlock = False  # True, False
+    PhysicalDevice_Password = None
 
     # Group `Scrcpy`
     Scrcpy_Bitrate = 16000000
@@ -73,7 +76,7 @@ class GeneratedConfig:
     PCClientInfo_ScreenshotMethod = 'pyautogui'  # pyautogui, mss, PrintWindow
     PCClientInfo_ScreenshotInterval = 0.3
     PCClientInfo_ControlScheme = 'pyautogui'  # pyautogui, postmessage, driver
-    PCClientInfo_MoveBackend = 'driver'  # driver, cursor
+    PCClientInfo_MoveBackend = 'cursor'  # driver, cursor
 
     # Group `Optimization`
     Optimization_AutoRedCircle = False
@@ -193,6 +196,7 @@ class GeneratedConfig:
 
     # Group `EventInfo`
     EventInfo_Event = ''  # event_20261203, event_20261119
+    EventInfo_ManualStage = False  # True, False
     EventInfo_StoryPart = 'Story_1'  # Story_1, Story_2
     EventInfo_StoryDifficulty = 'Normal'  # Normal, Hard
 
@@ -244,6 +248,11 @@ class GeneratedConfig:
     Overclock_SkipRatioCheck = False
     Overclock_AlwaysReselect = False
     Overclock_ModifierList = 'ENEMY_WEAPON_UP_3\nENEMY_ARMOR_UP_3\nENEMY_VITALS_UP_3\nNO_RECYCLING\nAGGRESSIVE_TACTICS\nRUSH_HOUR_3\nRELEVANT_PERSONNEL_ONLY'
+
+    # Group `CampaignSettings`
+    CampaignSettings_ResourceRepository = 'https://github.com/megumiss/NIKKEAutoScriptResource'
+    CampaignSettings_DebugMode = False
+    CampaignSettings_MissedEnemyScan = False
 
     # Group `AutoTower`
     AutoTower_Enable = True

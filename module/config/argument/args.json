@@ -211,6 +211,24 @@
           true,
           false
         ]
+      },
+      "VirtualDisplayId": {
+        "type": "input",
+        "value": "",
+        "valuetype": "str",
+        "display": "readonly"
+      },
+      "AutoUnlock": {
+        "type": "checkbox",
+        "value": false,
+        "option": [
+          true,
+          false
+        ]
+      },
+      "Password": {
+        "type": "input",
+        "value": ""
       }
     },
     "Scrcpy": {
@@ -323,7 +341,7 @@
       },
       "MoveBackend": {
         "type": "select",
-        "value": "driver",
+        "value": "cursor",
         "option": [
           "driver",
           "cursor"
@@ -3173,6 +3191,14 @@
         ],
         "display": "disabled"
       },
+      "ManualStage": {
+        "type": "checkbox",
+        "value": false,
+        "option": [
+          true,
+          false
+        ]
+      },
       "StoryPart": {
         "type": "select",
         "value": "Story_1",
@@ -3328,6 +3354,14 @@
           "event_20261119"
         ],
         "display": "disabled"
+      },
+      "ManualStage": {
+        "type": "checkbox",
+        "value": false,
+        "option": [
+          true,
+          false
+        ]
       },
       "StoryPart": {
         "type": "select",
@@ -4353,6 +4387,26 @@
     }
   },
   "AutoMainStory": {
+    "CampaignSettings": {
+      "ResourceRepository": {
+        "type": "input",
+        "value": "https://github.com/megumiss/NIKKEAutoScriptResource",
+        "widget": "combobox",
+        "suggestions": [
+          "https://git.megumiss.top/megumiss/NIKKEAutoScriptResource",
+          "https://gitee.com/megumiss/NIKKEAutoScriptResource",
+          "https://github.com/megumiss/NIKKEAutoScriptResource"
+        ]
+      },
+      "DebugMode": {
+        "type": "checkbox",
+        "value": false
+      },
+      "MissedEnemyScan": {
+        "type": "checkbox",
+        "value": false
+      }
+    },
     "Storage": {
       "Storage": {
         "type": "storage",
@@ -4363,6 +4417,26 @@
     }
   },
   "AutoMainCollectible": {
+    "CampaignSettings": {
+      "ResourceRepository": {
+        "type": "input",
+        "value": "https://github.com/megumiss/NIKKEAutoScriptResource",
+        "widget": "combobox",
+        "suggestions": [
+          "https://git.megumiss.top/megumiss/NIKKEAutoScriptResource",
+          "https://gitee.com/megumiss/NIKKEAutoScriptResource",
+          "https://github.com/megumiss/NIKKEAutoScriptResource"
+        ]
+      },
+      "DebugMode": {
+        "type": "checkbox",
+        "value": false
+      },
+      "MissedEnemyScan": {
+        "type": "checkbox",
+        "value": false
+      }
+    },
     "Storage": {
       "Storage": {
         "type": "storage",
@@ -4404,6 +4478,16 @@
         "value": false
       }
     },
+    "Storage": {
+      "Storage": {
+        "type": "storage",
+        "value": {},
+        "valuetype": "ignore",
+        "display": "disabled"
+      }
+    }
+  },
+  "InterceptionTest": {
     "Storage": {
       "Storage": {
         "type": "storage",

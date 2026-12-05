@@ -46,7 +46,10 @@
     "PhysicalDevice": {
       "Enable": false,
       "AutoRestoreResolution": true,
-      "VirtualDisplay": false
+      "VirtualDisplay": false,
+      "VirtualDisplayId": null,
+      "AutoUnlock": false,
+      "Password": null
     },
     "Scrcpy": {
       "Bitrate": 16000000,
@@ -70,7 +73,7 @@
       "ScreenshotMethod": "pyautogui",
       "ScreenshotInterval": 0.3,
       "ControlScheme": "pyautogui",
-      "MoveBackend": "driver"
+      "MoveBackend": "cursor"
     },
     "PCClient": {
       "Screens": false,
@@ -707,6 +710,7 @@
     },
     "EventInfo": {
       "Event": "",
+      "ManualStage": false,
       "StoryPart": "Story_1",
       "StoryDifficulty": "Normal"
     },
@@ -745,6 +749,7 @@
     },
     "EventInfo": {
       "Event": "",
+      "ManualStage": false,
       "StoryPart": "Story_1",
       "StoryDifficulty": "Normal"
     },
@@ -983,11 +988,21 @@
     }
   },
   "AutoMainStory": {
+    "CampaignSettings": {
+      "ResourceRepository": "https://github.com/megumiss/NIKKEAutoScriptResource",
+      "DebugMode": false,
+      "MissedEnemyScan": false
+    },
     "Storage": {
       "Storage": {}
     }
   },
   "AutoMainCollectible": {
+    "CampaignSettings": {
+      "ResourceRepository": "https://github.com/megumiss/NIKKEAutoScriptResource",
+      "DebugMode": false,
+      "MissedEnemyScan": false
+    },
     "Storage": {
       "Storage": {}
     }
@@ -1006,6 +1021,11 @@
       "FightQuickly": false,
       "MainStoryMark": false
     },
+    "Storage": {
+      "Storage": {}
+    }
+  },
+  "InterceptionTest": {
     "Storage": {
       "Storage": {}
     }

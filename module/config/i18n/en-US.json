@@ -243,12 +243,12 @@
       "help": "Enter the selected chapter and continue uncleared progress. Stops for review when the map, battle, or execution limit requires attention."
     },
     "AutoMainStory": {
-      "name": "Auto Main Story",
-      "help": "Open the campaign field first. PC client only, at 1776×999 resolution."
+      "name": "Auto Campaign",
+      "help": "Automatically progresses through the campaign on Normal or Hard difficulty."
     },
     "AutoMainCollectible": {
       "name": "Auto Main Story Collectibles",
-      "help": "Open the campaign field first. PC client only, at 1776×999 resolution."
+      "help": "Fully automatic collection of scattered items on campaign maps."
     },
     "AutoTower": {
       "name": "Auto Tower",
@@ -257,6 +257,10 @@
     "SemiCombat": {
       "name": "Semi-Auto Click",
       "help": ""
+    },
+    "InterceptionTest": {
+      "name": "Anomaly Interception Test",
+      "help": "Start a mock battle from the anomaly interception battle preparation screen and stop at settlement."
     },
     "Highlights": {
       "name": "Highlights",
@@ -396,6 +400,20 @@
       "help": "Create a 720x1280@240dpi display inside Android and capture it directly without changing the physical screen; recommended. The same implementation works on Windows, Linux, and ARM Linux; the host only needs ADB. When enabled, the screenshot and control method settings are ignored: frames are captured from the virtual display and control always uses ADB.",
       "True": "True",
       "False": "False"
+    },
+    "VirtualDisplayId": {
+      "name": "Virtual display ID",
+      "help": "Automatically generated and saved by NKAS to identify this instance in logs and Android display lists. It is not Android's numeric runtime displayId, which may change when the display is recreated."
+    },
+    "AutoUnlock": {
+      "name": "Auto unlock",
+      "help": "Before connecting and launching the game, wake the screen, swipe up and enter the password below via ADB",
+      "True": "True",
+      "False": "False"
+    },
+    "Password": {
+      "name": "Lock screen password",
+      "help": "Digits-only passwords are sent as PIN key events, others are typed as text. Leave empty if swiping up unlocks the device. Pattern lock is not supported.\nOnly one attempt is made per unlock to avoid system lockout; on failure, human takeover is requested.\nThe password is stored encrypted locally, not in the config file"
     }
   },
   "Scrcpy": {
@@ -451,7 +469,7 @@
     },
     "Screens": {
       "name": "Multi-Screen Mode",
-      "help": "When enabled, supports running the game window on secondary or virtual displays. You will also need to manually select the target screen for the game window. Enabling \"Enable VDD virtual screen\" turns this option on automatically."
+      "help": "When enabled, supports running the game window on a secondary display and requires manually selecting its target screen."
     },
     "ScreenNumber": {
       "name": "Game Window Target Screen",
@@ -502,7 +520,7 @@
     },
     "VddType": {
       "name": "Virtual Display Type",
-      "help": "ParsecVDD (recommended): install the official ParsecVDD driver manually https://github.com/nomi-san/parsec-vdd/releases/download/v0.45.1/ParsecVDisplay-v0.45-setup.exe . After installing, right-click the ParsecDisplay icon in the taskbar, untick \"Options -> Run on startup\" and click \"Exit\";\nMttVDD: install the official MttVDD driver manually https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.5.2/Virtual.Display.Driver-v25.05.03-setup-x64.exe. After installing the driver, open the system display settings, select the new screen that appears, and set its resolution to 1920x1080 in portrait orientation.",
+      "help": "ParsecVDD (recommended): install the official ParsecVDD driver manually https://github.com/nomi-san/parsec-vdd/releases/download/v0.45.1/ParsecVDisplay-v0.45-setup.exe . After installing, right-click the ParsecDisplay icon in the taskbar, **untick \"Options -> Run on startup\" and click \"Exit\"**;\nMttVDD: install the official MttVDD driver manually https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.5.2/Virtual.Display.Driver-v25.05.03-setup-x64.exe. After installing the driver, open the system display settings, select the new screen that appears, and set its resolution to 1920x1080 in portrait orientation.",
       "parsecvdd": "ParsecVDD",
       "mttvdd": "MttVDD"
     },
@@ -1134,6 +1152,12 @@
       "event_20261203": "A.C.P.U.! HO HO HOLD IT!",
       "event_20261119": "SKY ON THE ROCK"
     },
+    "ManualStage": {
+      "name": "Manual stage selection",
+      "help": "Enable to edit the chapter and difficulty below. Disable to restore the schedule or event defaults. Resets when the event changes; does not unlock in-game stages.",
+      "True": "True",
+      "False": "False"
+    },
     "StoryPart": {
       "name": "Story Part",
       "help": "",
@@ -1405,6 +1429,24 @@
     "ModifierList": {
       "name": "Overclock Options",
       "help": "Supports common overclock options only:\nENEMY_WEAPON_UP_1/2/3: Enemy Weapon Up I/II/III\nENEMY_ARMOR_UP_1/2/3: Enemy Armor Up I/II/III\nENEMY_VITALS_UP_1/2/3: Enemy Vitals Up I/II/III\nNO_RECYCLING: Disable Recycling\nAGGRESSIVE_TACTICS: Aggressive Tactics\nRUSH_HOUR_1/2/3: Rush Hour I/II/III\nRELEVANT_PERSONNEL_ONLY: Relevant Personnel Only\nDefault selection is Enemy Weapon Up III, Enemy Armor Up III, Enemy Vitals Up III, Disable Recycling, Aggressive Tactics, Rush Hour III, Relevant Personnel Only (total 25x). Fill one per line. Reduce options if your collection strength is insufficient.\nIf the top record shown on the overclock page is equal to or higher than the total multiplier entered below, overclock will be skipped"
+    }
+  },
+  "CampaignSettings": {
+    "_info": {
+      "name": "Campaign settings",
+      "help": ""
+    },
+    "ResourceRepository": {
+      "name": "Sync URL",
+      "help": "Used only when syncing from Git."
+    },
+    "DebugMode": {
+      "name": "Debug mode",
+      "help": "Off by default. Save screenshots, events and offline replays for each campaign run to help diagnose issues.\nSave location: log/campaign/<difficulty>_<chapter>/runs/<timestamp>_<random-suffix>/\nAfter the task ends, open index.html in that folder to view the replay."
+    },
+    "MissedEnemyScan": {
+      "name": "Missed-enemy scan before Boss",
+      "help": "Off by default. Check chapter enemy progress and scan unobserved roads in the current area for missed enemies before fighting the Boss. This feature is not very stable; enabling it is not recommended."
     }
   },
   "AutoTower": {

@@ -47,7 +47,7 @@ class SoloRaid(SoloRaidChallenge):
             if (
                 click_timer.reached()
                 and self.appear(MAIN_CHECK, offset=10)
-                and self.appear_then_click(SOLO_RAID, offset=10, interval=3, static=False)
+                and self.appear_then_click(SOLO_RAID, offset=10, interval=2, static=False)
             ):
                 logger.info('Enter solo raid')
                 continue
@@ -118,6 +118,7 @@ class SoloRaid(SoloRaidChallenge):
         exhausted = Timer(3, count=3)
         battle = WaitGuard(self.device, '单人突击单场战斗', timeout=300, warn_after=180)
 
+        challenge = False
         while 1:
             if skip_first_screenshot:
                 skip_first_screenshot = False
@@ -239,6 +240,7 @@ class SoloRaid(SoloRaidChallenge):
                 while 1:
                     self.device.screenshot()
                     if not self.appear(END_FIGHTING, offset=30):
+                        challenge = True
                         break
                     if self.appear_then_click(END_FIGHTING, offset=30, interval=1):
                         continue
@@ -257,7 +259,8 @@ class SoloRaid(SoloRaidChallenge):
 
             # 扫荡结束
             if (
-                self.appear(SOLO_RAID_CHECK, offset=10)
+                challenge
+                and self.appear(SOLO_RAID_CHECK, offset=10)
                 and self.appear(STAGE_SEVEN, offset=(30, 30))
                 and self.appear(CHALLENGE_QUICKLY_DISABLE, threshold=10)
                 and not self.appear(CHALLENGE, threshold=CHALLENGE_COLOR_THRESHOLD)
@@ -274,6 +277,9 @@ class SoloRaid(SoloRaidChallenge):
 
             settle.check()
             if self.appear(SOLO_RAID_CHECK, offset=10):
+                if self.appear(STAGE_CHALLENGE, offset=(30, 30)):
+                    self.appear_then_click(STAGE_SEVEN_SWITCH, offset=10, interval=1)
+                    continue
                 break
             if self.dismiss_raid_result():
                 continue

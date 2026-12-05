@@ -243,12 +243,12 @@
       "help": "選択した章の未クリア進行を続けます。マップ確認、戦闘、実行上限で対処が必要な場合は停止し、結果を記録します。"
     },
     "AutoMainStory": {
-      "name": "メインストーリー自動進行",
-      "help": "先にキャンペーンのマップ画面を開いてください。PC版のみ対応、解像度は1776×999です。"
+      "name": "キャンペーン自動進行",
+      "help": "キャンペーンを自動で進めます。ノーマルとハードの両方に対応しています。"
     },
     "AutoMainCollectible": {
       "name": "メインストーリー収集品の自動回収",
-      "help": "先にキャンペーンのマップ画面を開いてください。PC版のみ対応、解像度は1776×999です。"
+      "help": "メインストーリーのマップに散らばる収集品を全自動で回収します。"
     },
     "AutoTower": {
       "name": "自動タワー",
@@ -257,6 +257,10 @@
     "SemiCombat": {
       "name": "セミオートクリック",
       "help": ""
+    },
+    "InterceptionTest": {
+      "name": "異常個体迎撃戦テスト",
+      "help": "異常個体迎撃戦の戦闘準備画面から模擬戦を開始し、リザルト画面で終了します。"
     },
     "Highlights": {
       "name": "ハイライト鑑賞",
@@ -396,6 +400,20 @@
       "help": "Android 内に 720x1280@240dpi の仮想ディスプレイを作成し、実機画面を変更せずに直接キャプチャします。推奨。同じ実装が Windows、Linux、ARM Linux で動作し、ホスト側に必要なのは ADB だけです。有効時、スクリーンショット方法と制御方法の設定は無効になり、キャプチャは仮想ディスプレイから直接行われ、制御は常に ADB を使用します。",
       "True": "True",
       "False": "False"
+    },
+    "VirtualDisplayId": {
+      "name": "仮想ディスプレイ ID",
+      "help": "ログと Android のディスプレイ一覧でこのインスタンスを識別するため、NKAS が自動生成して保存します。Android の実行時 displayId そのものではなく、再作成後に数値 displayId は変わる場合があります。"
+    },
+    "AutoUnlock": {
+      "name": "自動ロック解除",
+      "help": "デバイス接続時とゲーム起動前に、ADB で画面を点灯し、上スワイプして下記のパスワードを入力します",
+      "True": "True",
+      "False": "False"
+    },
+    "Password": {
+      "name": "ロック画面パスワード",
+      "help": "数字のみの場合は PIN としてキーイベントを送信し、それ以外は文字入力します。上スワイプのみで解除できる場合は空欄にしてください。パターンロックは非対応です。\nシステムのロックアウトを避けるため、解除は 1 回のみ試行し、失敗時は手動対応を要求します。\nパスワードはローカルに暗号化して保存され、設定ファイルには書き込まれません"
     }
   },
   "Scrcpy": {
@@ -451,7 +469,7 @@
     },
     "Screens": {
       "name": "マルチスクリーンモード",
-      "help": "有効にすると、ゲームウィンドウをサブモニターや仮想モニターで実行できます。ゲームウィンドウの表示先モニターを手動で選択する必要があります。「VDD仮想スクリーンを有効化」をオンにすると、この項目も自動的にオンになります。"
+      "help": "有効にすると、ゲームウィンドウをサブモニターで実行でき、表示先モニターを手動で選択します。"
     },
     "ScreenNumber": {
       "name": "ゲームウィンドウの表示モニター",
@@ -502,7 +520,7 @@
     },
     "VddType": {
       "name": "仮想ディスプレイの種類",
-      "help": "ParsecVDD（推奨）：公式の ParsecVDD ドライバーを手動でインストールしてください https://github.com/nomi-san/parsec-vdd/releases/download/v0.45.1/ParsecVDisplay-v0.45-setup.exe 。インストール後、タスクバーの ParsecDisplay アイコンを右クリックし、「オプション → スタートアップで起動」のチェックを外してから「終了」をクリックしてください；\nMttVDD：公式の MttVDD ドライバーを手動でインストールしてください https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.5.2/Virtual.Display.Driver-v25.05.03-setup-x64.exe。ドライバーをインストールしたら、システムのディスプレイ設定を開き、表示された新しいモニターを選択して、解像度を 1920x1080・縦向きに設定します。",
+      "help": "ParsecVDD（推奨）：公式の ParsecVDD ドライバーを手動でインストールしてください https://github.com/nomi-san/parsec-vdd/releases/download/v0.45.1/ParsecVDisplay-v0.45-setup.exe 。インストール後、タスクバーの ParsecDisplay アイコンを右クリックし、**「オプション → スタートアップで起動」のチェックを外してから「終了」をクリックしてください**；\nMttVDD：公式の MttVDD ドライバーを手動でインストールしてください https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.5.2/Virtual.Display.Driver-v25.05.03-setup-x64.exe。ドライバーをインストールしたら、システムのディスプレイ設定を開き、表示された新しいモニターを選択して、解像度を 1920x1080・縦向きに設定します。",
       "parsecvdd": "ParsecVDD",
       "mttvdd": "MttVDD"
     },
@@ -1134,6 +1152,12 @@
       "event_20261203": "A.C.P.U.! HO HO HOLD IT!",
       "event_20261119": "SKY ON THE ROCK"
     },
+    "ManualStage": {
+      "name": "ステージを手動設定",
+      "help": "有効にすると下の章と難易度を変更できます。無効にするとスケジュールまたはイベント設定に戻ります。イベント変更時は自動で無効になり、ゲーム内の未開放ステージは解放しません。",
+      "True": "True",
+      "False": "False"
+    },
     "StoryPart": {
       "name": "ストーリーパート",
       "help": "",
@@ -1405,6 +1429,24 @@
     "ModifierList": {
       "name": "オーバークロックオプション",
       "help": "すべての汎用オプションのみをサポート：\nENEMY_WEAPON_UP_1/2/3: 敵の武器アップグレードI/II/III\nENEMY_ARMOR_UP_1/2/2: 敵のアーマーアップグレードI/II/III\nENEMY_VITALS_UP_1/2/3: 敵のHPアップグレードI/II/III\nNO_RECYCLING: リサイクルルーム無効化\nAGGRESSIVE_TACTICS: 好戦的戦術\nRUSH_HOUR_1/2/3: ラッシュアワーI/II/III\nRELEVANT_PERSONNEL_ONLY: 無関係な人員立ち入り禁止\nデフォルトオプションは、敵の武器アップグレードIII、敵のアーマーアップグレードIII、敵のHPアップグレードIII、リサイクルルーム無効化、好戦的戦術、ラッシュアワーIII、無関係な人員立ち入り禁止で、合計25倍率です。1行に1つずつ入力してください。練度が不十分な場合は、実際の状況に応じて減らすことができます\nオーバークロックのメインページに表示される最高記録値が、以下に入力された合計倍率値と等しいかそれよりも高い場合、オーバークロックはスキップされます"
+    }
+  },
+  "CampaignSettings": {
+    "_info": {
+      "name": "キャンペーン設定",
+      "help": ""
+    },
+    "ResourceRepository": {
+      "name": "同期 URL",
+      "help": "Git ソースから同期する場合のみ使用します。"
+    },
+    "DebugMode": {
+      "name": "デバッグモード",
+      "help": "初期設定はオフです。有効にすると、各実行のスクリーンショット、イベント記録、オフライン再生データを問題調査用に保存します。\n保存先：log/campaign/<難易度>_<章>/runs/<タイムスタンプ>_<ランダム接尾辞>/\nタスク終了後、そのフォルダーの index.html を開くと再生できます。"
+    },
+    "MissedEnemyScan": {
+      "name": "ボス前の敵見落とし補完スキャン",
+      "help": "初期設定はオフです。有効にすると、ボス戦前にチャプターの敵撃破数を確認し、現在エリアの未確認経路を走査して見落とした敵を探します。動作が不安定なため、有効化は推奨しません。"
     }
   },
   "AutoTower": {

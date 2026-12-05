@@ -8,6 +8,7 @@
 **/node_modules
 config/deploy.yaml
 config/.security/
+config/.virtual_display/
 config/nkas.json
 config/nkas2.json
 config/serial/state.json
@@ -22,9 +23,8 @@ bin/paddleocr/
 bin/parsec_vdd/debug.log
 /tmp
 **.acc
-# 只分发运行地图；采集、重建及备份数据位于 local/。
 # 运行地图等资源来自独立的资源仓库，按需同步到 data/resources，不进入本仓库
-data/*
+data/
 android/
 .workbuddy/
 .workbuddy-ai/
