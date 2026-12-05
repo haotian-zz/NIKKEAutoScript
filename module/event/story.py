@@ -459,7 +459,8 @@ class EventStory(EventBase):
         def read_counter():
             # The counter is absent on some story maps and hidden by stage panels.
             # Read each location independently so unrelated OCR cannot form a fake fraction.
-            for area in ((350, 10, 460, 85), (520, 305, 705, 350)):
+            # 2026-12-05 A.C.P.U.: the counter sits top-right of the stage list, right of the snowflake (0/5 at x≈595, y≈90).
+            for area in ((350, 10, 460, 85), (520, 305, 705, 350), (550, 70, 660, 112)):
                 result = Ocr(area, name='EVENT_FREE_TICKETS',
                              model_type=self.config.Optimization_OcrModelType).ocr(self.device.image)
                 match = re.fullmatch(r'\s*(\d+)\s*[/／]\s*5\s*', result['text'])

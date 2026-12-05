@@ -254,20 +254,26 @@ class EventTicketTests(unittest.TestCase):
         return value, script
 
     def test_missing_map_counter_is_confirmed_on_event_home(self):
-        tickets, script = self.check_counter(['', '', '0/5'])
+        tickets, script = self.check_counter(['', '', '', '', '0/5'])
         self.assertEqual(tickets, 0)
         script.back_to_event.assert_called_once()
         script.device.screenshot.assert_called_once()
         script.open_story_page.assert_not_called()
 
     def test_remaining_tickets_restore_story_page_for_sweeping(self):
-        tickets, script = self.check_counter(['', '', '17/5'])
+        tickets, script = self.check_counter(['', '', '', '', '17/5'])
         self.assertEqual(tickets, 17)
         script.open_story_page.assert_called_once_with('story_1_hard')
 
     def test_unreadable_home_counter_stays_unknown(self):
-        tickets, script = self.check_counter(['', '', '', ''])
+        tickets, script = self.check_counter(['', '', '', '', '', ''])
         self.assertIsNone(tickets)
+
+    def test_stage_list_top_right_counter_is_read_in_place(self):
+        # 实录 2026-12-05 A.C.P.U.: 「0/5」 right of the snowflake atop the stage list.
+        tickets, script = self.check_counter(['', '', '0/5'])
+        self.assertEqual(tickets, 0)
+        script.back_to_event.assert_not_called()
         script.open_story_page.assert_called_once_with('story_1_hard')
 
     def test_missing_slash_requires_second_explicit_fraction_reading(self):
