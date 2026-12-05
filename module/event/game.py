@@ -27,6 +27,14 @@ class EventGame(EventBase):
                 click_timer.reset()
                 continue
 
+            # 第一次进小游戏弹「游戏指南」，点「确认」关掉
+            # 实录 2026-12-05：A.C.P.U. 的 MECHA PATROL DRIFT 第一次进入时停在这页，入口循环认不到任何按钮
+            guide = getattr(self.minigame_assets, 'MINI_GAME_GUIDE', None)
+            if guide is not None and click_timer.reached() and self.appear_then_click(guide, offset=30, interval=2):
+                logger.info('Close mini game guide')
+                click_timer.reset()
+                continue
+
             if click_timer.reached() and self.appear_then_click(
                 self.minigame_assets.MINI_GAME_TOUCH, offset=10, interval=2
             ):
