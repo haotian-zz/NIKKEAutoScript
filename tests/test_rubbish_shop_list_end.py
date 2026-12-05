@@ -47,7 +47,7 @@ class FakeShop:
         self.popup = None
         self.bought = []
         self.scrolls = 0
-        self.device = SimpleNamespace(screenshot=self.screenshot, image=None)
+        self.device = SimpleNamespace(screenshot=self.screenshot, click=self.click, image=None)
 
     def screenshot(self):
         self.device.image = np.full((1280, 720, 3), 20 * self.pos, dtype=np.uint8)
@@ -57,11 +57,18 @@ class FakeShop:
             return self.popup is not None
         if button == 'end_list':
             return self.end_list_visible and self.pos == self.bottom
-        return button == 'buy_all'
+        if button == 'buy_all':
+            return True
+        # 合上游后：先 appear 记下同屏可见商品，再 device.click 购买当前目标
+        return self.positions.get(button) == self.pos and button not in self.bought
+
+    def click(self, button):
+        if self.appear(button):
+            self.popup = button
 
     def appear_then_click(self, button, **kwargs):
-        if self.positions.get(button) == self.pos and button not in self.bought:
-            self.popup = button
+        if self.appear(button):
+            self.click(button)
             return True
         return False
 

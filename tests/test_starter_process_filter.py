@@ -40,6 +40,10 @@ class StarterPrepareTests(unittest.TestCase):
     @patch('deploy.atomic.atomic_failure_cleanup')
     def test_auto_update_false_skips_git_and_pip_but_still_cleans_processes(self, cleanup):
         starter = Starter.__new__(Starter)
+        # 上游 MirrorChyan：没有待确认的镜像更新事务
+        starter.mirror_updater = Mock(return_value=Mock(journal=Mock(exists=Mock(return_value=False))))
+        starter.UpdateSource = 'git'
+        starter.invalidate_dependency_cache = Mock()
         starter.AutoUpdate = False
         starter.git_update = Mock()
         starter.pip_install = Mock()
@@ -55,6 +59,10 @@ class StarterPrepareTests(unittest.TestCase):
     @patch('deploy.atomic.atomic_failure_cleanup')
     def test_git_failure_records_notice_and_continues_without_pip(self, _cleanup):
         starter = Starter.__new__(Starter)
+        # 上游 MirrorChyan：没有待确认的镜像更新事务
+        starter.mirror_updater = Mock(return_value=Mock(journal=Mock(exists=Mock(return_value=False))))
+        starter.UpdateSource = 'git'
+        starter.invalidate_dependency_cache = Mock()
         starter.AutoUpdate = True
         starter._get_head_commit = Mock(return_value=('before', 'message'))
         starter.git_update = Mock(side_effect=ExecutionError('network unavailable'))
@@ -71,6 +79,10 @@ class StarterPrepareTests(unittest.TestCase):
     @patch('deploy.atomic.atomic_failure_cleanup')
     def test_dependency_failure_blocks_prepare(self, _cleanup):
         starter = Starter.__new__(Starter)
+        # 上游 MirrorChyan：没有待确认的镜像更新事务
+        starter.mirror_updater = Mock(return_value=Mock(journal=Mock(exists=Mock(return_value=False))))
+        starter.UpdateSource = 'git'
+        starter.invalidate_dependency_cache = Mock()
         starter.AutoUpdate = True
         starter._get_head_commit = Mock(return_value=('before', 'message'))
         starter.git_update = Mock()
@@ -84,6 +96,10 @@ class StarterPrepareTests(unittest.TestCase):
 
     def test_prepare_mode_does_not_prompt_on_fatal_error(self):
         starter = Starter.__new__(Starter)
+        # 上游 MirrorChyan：没有待确认的镜像更新事务
+        starter.mirror_updater = Mock(return_value=Mock(journal=Mock(exists=Mock(return_value=False))))
+        starter.UpdateSource = 'git'
+        starter.invalidate_dependency_cache = Mock()
         starter.prepare = Mock(side_effect=ExecutionError('dependency install failed'))
 
         with patch('builtins.input') as prompt, self.assertRaises(SystemExit) as raised:

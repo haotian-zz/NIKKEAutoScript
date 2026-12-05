@@ -71,6 +71,7 @@ class FakeRecruit:
         self.config = SimpleNamespace(DailyRecruit_SocialPointRecruitCount=1,
                                       DailyRecruit_ScreenshotPath='', DailyRecruit_SSRNotifyPush=False)
         self.device = SimpleNamespace(screenshot=self.screenshot, click=self.click, click_xy=lambda *a: None,
+                                      click_record_clear=lambda: None,
                                       image=None)
 
     def screenshot(self):

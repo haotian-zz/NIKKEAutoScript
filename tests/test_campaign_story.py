@@ -108,7 +108,7 @@ class StoryPriorityTests(unittest.TestCase):
                     super=lambda: SimpleNamespace(screenshot=capture), publish_preview_frame=Mock())
         image = object()
         device = SimpleNamespace(current_window=SimpleNamespace(image=image),
-                                 config=SimpleNamespace(stop_event=None), sleep=Mock(), stuck_record_check=Mock())
+                                 config=SimpleNamespace(stop_event=None), sleep=Mock(), stuck_record_check=Mock(return_value=False))
         with patch.dict(sys.modules, {'module.handler.story_priority': SimpleNamespace(skip_story_frame=skip),
                                       'module.base.watchdog': SimpleNamespace(WaitGuard=Mock(return_value=guard))}):
             self.assertIs(fn(device), image)
