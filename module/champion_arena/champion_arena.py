@@ -5,6 +5,7 @@ from module.execution.context import report
 from module.base.arena import ArenaBase
 from module.base.timer import Timer
 from module.champion_arena.assets import *
+from module.challenge.assets import PROGRESS_WAITING_FIGHT
 from module.logger import logger
 from module.ocr.ocr import Digit
 from module.ui.assets import ARENA_GOTO_CHAMPION_ARENA, CHAMPION_ARENA_CHECK
