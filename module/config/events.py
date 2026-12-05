@@ -16,13 +16,13 @@ EVENTS = [
     {
         "event_id": "event_20261119",
         "event_name": "SKY ON THE ROCK",
-        # 小型活动（上游 4eb6423e / 4ac78d6f）；11-26 起困难开放
+        # 小型活动（上游 4eb6423e / 4ac78d6f）；11-26 起困难开放，但这个号还没打过普通，先推普通
         "event_type": 2,
         "mini_game": False,
         "mini_game_play": True,
         "extend": False,
         "story_part": "Story_1",
-        "story_difficulty": "Hard",
+        "story_difficulty": "Normal",
     },
     {
         "event_id": "event_20261029",
