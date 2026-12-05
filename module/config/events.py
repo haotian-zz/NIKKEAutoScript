@@ -2,6 +2,29 @@
 
 EVENTS = [
     {
+        "event_id": "event_20261203",
+        "event_name": "A.C.P.U.! HO HO HOLD IT!",
+        # 大型活动（上游 713786dc / 784bdf42 的素材和小游戏）；
+        # 上游按 story_schedule 自动切阶段，本 fork 还没合那套，按周手动改：12-03 起 Story_1 普通，12-10 起 Story_2 普通，12-17 起 Story_2 困难
+        "event_type": 1,
+        "mini_game": True,
+        "mini_game_play": True,
+        "extend": False,
+        "story_part": "Story_1",
+        "story_difficulty": "Normal",
+    },
+    {
+        "event_id": "event_20261119",
+        "event_name": "SKY ON THE ROCK",
+        # 小型活动（上游 4eb6423e / 4ac78d6f）；11-26 起困难开放
+        "event_type": 2,
+        "mini_game": False,
+        "mini_game_play": True,
+        "extend": False,
+        "story_part": "Story_1",
+        "story_difficulty": "Hard",
+    },
+    {
         "event_id": "event_20261029",
         "event_name": "MARIAn",
         "event_type": 1,
