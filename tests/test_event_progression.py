@@ -266,7 +266,7 @@ class EventTicketTests(unittest.TestCase):
         script.open_story_page.assert_called_once_with('story_1_hard')
 
     def test_unreadable_home_counter_stays_unknown(self):
-        tickets, script = self.check_counter(['', '', '', '', '', ''])
+        tickets, script = self.check_counter(['', '', '', '', '', '', '', ''])
         self.assertIsNone(tickets)
         script.open_story_page.assert_called_once_with('story_1_hard')
 
@@ -276,13 +276,19 @@ class EventTicketTests(unittest.TestCase):
         self.assertEqual(tickets, 0)
         script.back_to_event.assert_not_called()
 
+    def test_snow_event_center_counter_is_read_in_place(self):
+        # 实录 2026-12-10 雪景圣诞活动：「加成奖励妮姬 ❄ 0/5」在关卡列表上方中间，前三个区域读空。
+        tickets, script = self.check_counter(['', '', '', '0/5'])
+        self.assertEqual(tickets, 0)
+        script.back_to_event.assert_not_called()
+
     def test_missing_slash_requires_second_explicit_fraction_reading(self):
         tickets, script = self.check_counter(['05', '0/5'])
         self.assertEqual(tickets, 0)
         script.back_to_event.assert_not_called()
 
     def test_counter_fragments_cannot_be_joined_into_zero(self):
-        tickets, script = self.check_counter(['0/', '5', '', '', '', '', ''])
+        tickets, script = self.check_counter(['0/', '5', '', '', '', '', '', '', ''])
         self.assertIsNone(tickets)
 
 

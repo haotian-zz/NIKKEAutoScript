@@ -460,7 +460,9 @@ class EventStory(EventBase):
             # The counter is absent on some story maps and hidden by stage panels.
             # Read each location independently so unrelated OCR cannot form a fake fraction.
             # 2026-12-05 A.C.P.U.: the counter sits top-right of the stage list, right of the snowflake (0/5 at x≈595, y≈90).
-            for area in ((350, 10, 460, 85), (520, 305, 705, 350), (550, 70, 660, 112)):
+            # 2026-12-09/10 雪景圣诞活动：「加成奖励妮姬 ❄ 0/5」在关卡列表上方中间（0/5 在 x≈450-495, y≈268-288），
+            # 前三个区域都读不到，没票时被当成「未确认为零」重启 3 次、整轮 DailyFull 中断。
+            for area in ((350, 10, 460, 85), (520, 305, 705, 350), (550, 70, 660, 112), (400, 255, 530, 305)):
                 result = Ocr(area, name='EVENT_FREE_TICKETS',
                              model_type=self.config.Optimization_OcrModelType).ocr(self.device.image)
                 match = re.fullmatch(r'\s*(\d+)\s*[/／]\s*5\s*', result['text'])
