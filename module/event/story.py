@@ -304,6 +304,7 @@ class EventStory(EventBase):
             else:
                 logger.info('Pending stage found, start pushing loop')
             grid_retry_timer = Timer(5)
+            field_click_timer = Timer(1)
             # 判断有票和组队状态
             while 1:
                 self.device.screenshot()
@@ -426,12 +427,12 @@ class EventStory(EventBase):
                     guard.progress()
                     continue
 
-                # 点击区域跳转
-                if self.appear_then_click(FIELD_CHANGE, offset=(120, 30), interval=1):
-                    continue
-                # 2026-12-11 雪景圣诞活动的 FIELD CHANGED 页：「前往野外」按钮换了布局，老模板只有 0.58，
-                # 停在这页 300 秒后 GameStuckError 重启；上游 FIELD_BACK 截的就是这个按钮左边的图标（匹配 1.0）
-                if self.appear_then_click(FIELD_BACK, offset=(30, 20), interval=1):
+                # 区域跳转共用点击间隔，避免 FIELD_CHANGE 冷却时误点 FIELD_BACK（上游 6a0855e7；12-05 合并时漏掉，
+                # 12-11 A.C.P.U. FIELD CHANGED 页只认得出 FIELD_BACK，停 300 秒重启 3 次中断 DailyFull）。
+                if field_click_timer.reached() and self.appear_then_click_any(
+                    (FIELD_CHANGE, FIELD_BACK), offset=(120, 30)
+                ):
+                    field_click_timer.reset()
                     continue
 
                 # 回到活动主页

@@ -82,10 +82,7 @@ class SemiCombat(UI, DaemonBase):
                 continue
 
             # 前往区域
-            if click_timer.reached() and self.appear_then_click(FIELD_CHANGE, offset=30, interval=1):
-                click_timer.reset()
-                continue
-            if click_timer.reached() and self.appear_then_click(FIELD_BACK, offset=30, interval=1):
+            if click_timer.reached() and self.appear_then_click_any((FIELD_CHANGE, FIELD_BACK), offset=30, interval=1):
                 click_timer.reset()
                 continue
 
