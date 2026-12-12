@@ -429,6 +429,10 @@ class EventStory(EventBase):
                 # 点击区域跳转
                 if self.appear_then_click(FIELD_CHANGE, offset=(120, 30), interval=1):
                     continue
+                # 2026-12-11 雪景圣诞活动的 FIELD CHANGED 页：「前往野外」按钮换了布局，老模板只有 0.58，
+                # 停在这页 300 秒后 GameStuckError 重启；上游 FIELD_BACK 截的就是这个按钮左边的图标（匹配 1.0）
+                if self.appear_then_click(FIELD_BACK, offset=(30, 20), interval=1):
+                    continue
 
                 # 回到活动主页
                 if self.appear(self.event_assets.EVENT_CHECK, offset=(30, 30)):

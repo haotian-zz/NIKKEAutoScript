@@ -1,7 +1,7 @@
 from module.base.timer import Timer
 from module.daemon.assets import MAIN_STORY_MAP_CLOSE, MAIN_STORY_MARK_IN, MAIN_STORY_MARK_OUT, MAIN_STORY_NORMAL
 from module.daemon.daemon_base import DaemonBase
-from module.event.assets import FIELD_CHANGE
+from module.event.assets import FIELD_BACK, FIELD_CHANGE
 from module.simulation_room.assets import AUTO_BURST, AUTO_SHOOT, END_FIGHTING, FIGHT, PAUSE
 from module.tribe_tower.assets import NEXT_STAGE
 from module.ui.assets import FIGHT_QUICKLY_ENABLE, SKIP
@@ -83,6 +83,9 @@ class SemiCombat(UI, DaemonBase):
 
             # 前往区域
             if click_timer.reached() and self.appear_then_click(FIELD_CHANGE, offset=30, interval=1):
+                click_timer.reset()
+                continue
+            if click_timer.reached() and self.appear_then_click(FIELD_BACK, offset=30, interval=1):
                 click_timer.reset()
                 continue
 
