@@ -17,6 +17,7 @@ class LoginHandler(UI):
         logger.hr('App login')
         guard = WaitGuard(self.device, '游戏启动登录', timeout=300, warn_after=30)
 
+        self._login_reward_confirm_timer = None
         confirm_timer = Timer(5, count=6).start()
         click_timer = Timer(0.3)
         orientation_timer = Timer(10)
