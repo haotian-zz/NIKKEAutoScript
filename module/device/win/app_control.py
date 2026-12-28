@@ -9,6 +9,7 @@ from module.config.config import NikkeConfig
 from module.config.language import set_language
 from module.config.server import set_server
 from module.device.win.game_control import WinClient, Window
+from module.device.win.launch_evidence import save_launch_evidence
 from module.device.win.login import Login
 from module.device.win.vdd import vdd_auto_start, vdd_auto_stop, vdd_find_screen_n
 from module.device.win.window_restore import restore_window_state_after_display_cleanup, save_window_state
@@ -282,6 +283,7 @@ class AppControl(WinClient, Login):
                 # 切换到启动器前台
                 if not wait_until(lambda: self.switch_to_program(), 30):
                     logger.error('Timeout while switching to launcher')
+                    save_launch_evidence()
                     raise RequestHumanTakeover
                 # 设置启动器分辨率
                 # self.ensure_resolution(PROGRAM_LAUNCHER, 900, 600)
