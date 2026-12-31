@@ -333,7 +333,14 @@ class Commission(UI):
             items.insert(1, ('commission.collection', '派遣收藏品'))
         plan_steps(items)
         self.ui_ensure(page_commission)
-        step('commission.claim', '公告栏全部领取', self.receive, verified=True)
+        available = step('commission.claim', '公告栏全部领取', self.receive, verified=True)
+        # 领取后没有任务时，游戏会隐藏收藏品入口。复用已完成步骤时 step 返回 None。
+        if available is False:
+            logger.info('Commission: no dispatch available, keep favorite priority for next reset')
+            for key, label in items[1:]:
+                step(key, label, report, 'skipped', '当前无可派遣任务，保留下次派遣设置')
+            self.config.task_delay(schedule=True)
+            return
         if self.config.CollectionItems_Enable and self.config.CollectionItems_Priority:
             step('commission.collection', '派遣收藏品', self.select_favorite, verified=True)
         step('commission.dispatch', '公告栏派出', self.dispatch, verified=True)
