@@ -357,8 +357,9 @@
     },
     "ScreenshotMethod": {
       "name": "截图方案",
-      "help": "",
+      "help": "DroidCast：基于 DroidCast 的快速截图。原生截屏 (ScreenCapture)：调用系统原生截屏接口，仅支持安卓 17（SDK 37）及以上，画面无损，适用于 DroidCast 不可用的安卓 17 设备。ADB：使用系统 screencap 命令，兼容性高但速度较慢。",
       "DroidCast": "DroidCast",
+      "ScreenCapture": "原生截屏 (ScreenCapture)",
       "ADB": "ADB (screencap)"
     },
     "ControlMethod": {
@@ -507,6 +508,10 @@
     "DisableVoice": {
       "name": "禁用声音",
       "help": "脚本运行时自动禁用游戏进程声音，运行结束后会自动恢复；如果没有自动恢复，需要在系统任务栏中的音量合成器中手动开启"
+    },
+    "AutoRestoreResolution": {
+      "name": "结束时自动还原窗口大小",
+      "help": "开启后：脚本调整游戏分辨率前会记录原视窗模式下的位置与大小，任务队列清空或手动停止实例时自动恢复；全屏模式与“队列为空时关闭游戏”会自动跳过"
     }
   },
   "Vdd": {
@@ -618,10 +623,6 @@
       "mobile": "移动端",
       "server": "服务端"
     },
-    "OcrThreads": {
-      "name": "OCR 线程数",
-      "help": "PaddleOCR 推理使用的 CPU 线程数。ARM64 设备如遇崩溃请改为 1"
-    },
     "ClickRandomOffset": {
       "name": "点击随机偏移",
       "help": "普通按钮点击时在中心点附近随机偏移的最大像素数，X/Y 轴分别随机。设置为 0 表示关闭；数值过大可能点出按钮区域。"
@@ -637,6 +638,10 @@
     "ScriptPath": {
       "name": "清空后执行脚本",
       "help": "脚本文件相对路径。Windows 支持 .bat/.ps1/.exe；Linux 支持 .sh，相对路径以脚本根目录为基准。预置脚本位于 `scripts\\windows`。\n例如如果需要执行完成后锁屏则可填写：scripts\\windows\\lock.bat。"
+    },
+    "SaveDebugScreenshot": {
+      "name": "保存调试截图",
+      "help": "开启后异步保存所有游戏截图到 log/debug_screenshot/<实例名>/ 目录（PNG 格式），用于排查识别与流程问题。截图数量多、较占磁盘空间，仅建议在排查问题时开启；修改后在下个任务生效。"
     }
   },
   "Log": {
@@ -1149,8 +1154,8 @@
     "Event": {
       "name": "当前活动",
       "help": "",
-      "event_20261203": "A.C.P.U.! HO HO HOLD IT!",
-      "event_20261119": "SKY ON THE ROCK"
+      "event_20261231": "FAIRY TALES END",
+      "event_20261203": "A.C.P.U.! HO HO HOLD IT!"
     },
     "ManualStage": {
       "name": "手动设置阶段",

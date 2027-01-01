@@ -206,6 +206,14 @@ FIELD_I18N = {
                           "'gpu' は NVIDIA GPU と CUDA 11.8 以上対応ドライバーが必要。起動時に paddle パッケージが自動で GPU 版に切り替わります",
                   'hints': {'In most cases': "「cpu」"}},
     },
+    'OcrThreads': {
+        'zh-CN': {'desc': 'PaddleOCR 推理使用的 CPU 线程数，所有实例共用，修改后需重启后端\n'
+                          'ARM64 设备如遇崩溃请改为 1',
+                  'hints': {'In most cases': '10'}},
+        'ja-JP': {'desc': 'PaddleOCR 推論が使用する CPU スレッド数。全インスタンスで共有します。変更後はバックエンドを再起動してください\n'
+                          'ARM64 デバイスでクラッシュする場合は 1 に設定してください',
+                  'hints': {'In most cases': '10'}},
+    },
     'PaddleCuda': {
         'zh-CN': {'desc': "修改后需完全退出并重新打开 nkas.exe，等待启动器完成依赖安装；网页内重启无效。\n"
                           "paddlepaddle-gpu 的 CUDA 变体，仅 OcrDevice 为 'gpu' 时生效\n"
@@ -368,9 +376,9 @@ FIELD_I18N = {
     },
     'EnableStatistics': {
         'zh-CN': {'desc': '启动时上报匿名使用统计，每天最多一次，不收集账号、配置等任何个人数据\n'
-                          '上报内容：随机匿名 ID、源码Commit号、系统平台名称、屏幕分辨率'},
+                          '上报内容：随机匿名 ID、源码Commit号、系统平台名称、屏幕分辨率、启动方式'},
         'ja-JP': {'desc': '起動時に匿名の使用統計を送信（1日1回まで）。アカウントや設定などの個人データは収集しません\n'
-                          '送信内容: ランダム匿名 ID、ソースのコミット番号、OS プラットフォーム名、画面解像度'},
+                          '送信内容: ランダム匿名 ID、ソースのコミット番号、OS プラットフォーム名、画面解像度、起動方式'},
     },
     'LogRetentionDays': {
         'zh-CN': {'desc': '清理 ./log 下超过 X 天的日志，该目录由所有实例与 GUI 共享\n进程启动或跨天时生效',

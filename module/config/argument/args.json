@@ -31,10 +31,6 @@
           "server"
         ]
       },
-      "OcrThreads": {
-        "type": "input",
-        "value": 10
-      },
       "ClickRandomOffset": {
         "type": "input",
         "value": 5
@@ -63,6 +59,10 @@
             ".sh"
           ]
         }
+      },
+      "SaveDebugScreenshot": {
+        "type": "checkbox",
+        "value": false
       }
     },
     "Log": {
@@ -133,6 +133,7 @@
         "value": "DroidCast",
         "option": [
           "DroidCast",
+          "ScreenCapture",
           "ADB"
         ]
       },
@@ -391,6 +392,10 @@
         "value": true
       },
       "DisableVoice": {
+        "type": "checkbox",
+        "value": false
+      },
+      "AutoRestoreResolution": {
         "type": "checkbox",
         "value": false
       }
@@ -3186,8 +3191,8 @@
         "type": "select",
         "value": "",
         "option": [
-          "event_20261203",
-          "event_20261119"
+          "event_20261231",
+          "event_20261203"
         ],
         "display": "disabled"
       },
@@ -3350,8 +3355,8 @@
         "type": "select",
         "value": "",
         "option": [
-          "event_20261203",
-          "event_20261119"
+          "event_20261231",
+          "event_20261203"
         ],
         "display": "disabled"
       },

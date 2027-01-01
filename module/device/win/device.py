@@ -3,7 +3,7 @@ from datetime import time
 
 from module.base.button import Button
 from module.base.timer import Timer
-from module.base.utils import publish_preview_frame
+from module.base.utils import publish_preview_frame, save_debug_screenshot
 from module.device.win.app_control import AppControl
 from module.device.win.automation import Automation
 from module.exception import (
@@ -67,6 +67,8 @@ class Device(AppControl, Automation):
         while True:
             super().screenshot()
             self.image = self.current_window.image
+            if getattr(self.config, 'Optimization_SaveDebugScreenshot', False):
+                save_debug_screenshot(self.image, self.config.config_name)
             if skip_story_frame(self):
                 if story_guard is None:
                     story_guard = WaitGuard(self, '跳过剧情', timeout=60, warn_after=15)

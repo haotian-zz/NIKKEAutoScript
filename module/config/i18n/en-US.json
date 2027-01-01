@@ -357,8 +357,9 @@
     },
     "ScreenshotMethod": {
       "name": "Screenshot Method",
-      "help": "",
+      "help": "DroidCast: Fast DroidCast-based capture. Native (ScreenCapture): uses the Android 17 (API 37+) system ScreenCapture API with lossless output, for Android 17 devices where DroidCast fails. ADB: uses the system screencap command, high compatibility but slower.",
       "DroidCast": "DroidCast",
+      "ScreenCapture": "Native (ScreenCapture)",
       "ADB": "ADB (screencap)"
     },
     "ControlMethod": {
@@ -507,6 +508,10 @@
     "DisableVoice": {
       "name": "Disable Voice",
       "help": "Automatically mute the game process while the script is running and restore it after completion. If it does not restore automatically, you will need to re-enable it manually in the system volume mixer on the taskbar."
+    },
+    "AutoRestoreResolution": {
+      "name": "Auto restore window size on stop",
+      "help": "When enabled, saves the original windowed game size and position before resizing and automatically restores them when the task queue finishes or the instance is stopped. Skipped for fullscreen mode and when closing the game on idle."
     }
   },
   "Vdd": {
@@ -618,10 +623,6 @@
       "mobile": "Mobile",
       "server": "Server"
     },
-    "OcrThreads": {
-      "name": "OCR Threads",
-      "help": "CPU threads used by PaddleOCR inference. Set to 1 on ARM64 devices if crashes occur"
-    },
     "ClickRandomOffset": {
       "name": "Random click offset",
       "help": "Maximum random offset in pixels around the center of normal button clicks, randomized independently on each axis. Set to 0 to disable; large values may click outside the button."
@@ -637,6 +638,10 @@
     "ScriptPath": {
       "name": "Script to run after queue clears",
       "help": "Relative path of the script file. Windows supports .bat/.ps1/.exe; Linux supports .sh. Relative paths are based on the script's root directory. Preset scripts are located in scripts\\windows.For example, if you want to lock the screen after execution, you can enter: scripts\\windows\\lock.bat."
+    },
+    "SaveDebugScreenshot": {
+      "name": "Save debug screenshots",
+      "help": "Asynchronously saves all game screenshots as PNG files to log/debug_screenshot/<instance>/ for troubleshooting recognition and flow issues. Produces many files and uses significant disk space; enable only when investigating issues. Takes effect on the next task."
     }
   },
   "Log": {
@@ -1149,8 +1154,8 @@
     "Event": {
       "name": "Current Event",
       "help": "",
-      "event_20261203": "A.C.P.U.! HO HO HOLD IT!",
-      "event_20261119": "SKY ON THE ROCK"
+      "event_20261231": "FAIRY TALES END",
+      "event_20261203": "A.C.P.U.! HO HO HOLD IT!"
     },
     "ManualStage": {
       "name": "Manual stage selection",

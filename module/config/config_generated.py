@@ -27,7 +27,7 @@ class GeneratedConfig:
     # Group `Emulator`
     Emulator_Serial = 'auto'
     Emulator_PackageName = 'com.proximabeta.nikke'  # com.proximabeta.nikke, com.gamamobi.nikke, com.proximabeta.nikke, com.gamamobi.nikke
-    Emulator_ScreenshotMethod = 'DroidCast'  # DroidCast, ADB
+    Emulator_ScreenshotMethod = 'DroidCast'  # DroidCast, ScreenCapture, ADB
     Emulator_ControlMethod = 'minitouch'  # minitouch, uiautomator2, ADB, MaaTouch
     Emulator_AdbRestart = False
     Emulator_ScreenshotInterval = 0.5
@@ -57,6 +57,7 @@ class GeneratedConfig:
     PCClient_ScreenRotate = False
     PCClient_CloseAutoHdr = True
     PCClient_DisableVoice = False
+    PCClient_AutoRestoreResolution = False
 
     # Group `Vdd`
     Vdd_VddScreen = False
@@ -81,10 +82,10 @@ class GeneratedConfig:
     # Group `Optimization`
     Optimization_AutoRedCircle = False
     Optimization_OcrModelType = 'mobile'  # mobile, server
-    Optimization_OcrThreads = 10
     Optimization_ClickRandomOffset = 5
     Optimization_WhenTaskQueueEmpty = 'goto_main'  # stay_there, goto_main, close_game, run_script
     Optimization_ScriptPath = None
+    Optimization_SaveDebugScreenshot = False
 
     # Group `Log`
     Log_RetentionDays = 30
@@ -195,7 +196,7 @@ class GeneratedConfig:
     BlaExchange_Priority = 'Gem_×320 > Gem_×120 > Gem_×60 > Gem_×30 > Welcome_Gift_Core_Dust_×30'  # Gem_×320, Welcome_Gift_Core_Dust_×30, Gem_×30, Skill_Manual_I_×5, Ultra_Boost_Module_×5, Code_Manual_Selection_Box_×5, Gem_×60, Mid-Quality_Mold_×3, Credit_Case_(1H)_x9, Core_Dust_Case_(1H)_×3, Gem_×120, Mid-Quality_Mold_×8, Battle_Data_Set_Case_(1H)_×6, Core_Dust_Case_(1H)_×6, Skill_Manual_I_×30, Ultra_Boost_Module_×30, Code_Manual_Selection_Box_×30
 
     # Group `EventInfo`
-    EventInfo_Event = ''  # event_20261203, event_20261119
+    EventInfo_Event = ''  # event_20261231, event_20261203
     EventInfo_ManualStage = False  # True, False
     EventInfo_StoryPart = 'Story_1'  # Story_1, Story_2
     EventInfo_StoryDifficulty = 'Normal'  # Normal, Hard

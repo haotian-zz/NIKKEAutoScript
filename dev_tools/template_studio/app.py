@@ -9,6 +9,7 @@
 首页管理中文功能模板；/events 提供活动会话、agent 提案校对与导出。
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import cv2
 import numpy as np
 from PIL import Image, UnidentifiedImageError
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.routing import Mount, Route, request_response
 from starlette.staticfiles import StaticFiles
@@ -114,7 +116,18 @@ def state_payload(event_id, session):
 def render_page(filename):
     with (PAGES_ROOT / filename).open(encoding='utf-8') as f:
         content = f.read()
-    return HTMLResponse(content)
+
+    def versioned_asset(match):
+        asset = STATIC_ROOT / match['name']
+        if not asset.is_file():
+            return match[0]
+        version = hashlib.sha256(asset.read_bytes()).hexdigest()[:12]
+        return f'{match["prefix"]}{match["name"]}?v={version}"'
+
+    # HTML 和脚本独立更新时，固定资源地址会让页面继续执行旧缓存。
+    content = re.sub(r'(?P<prefix>(?:src|href)="/static/)(?P<name>[A-Za-z0-9_-]+\.(?:js|css))"',
+                     versioned_asset, content)
+    return HTMLResponse(content, headers={'Cache-Control': 'no-cache'})
 
 
 async def index(request):
@@ -142,6 +155,12 @@ async def api_template_upload(request):
     return JSONResponse(workspace.upload(bytes(data), request.query_params.get('name', 'screenshot')))
 
 
+async def api_template_thumbnail(request):
+    """提供截图列表预览；每张导入图的文件名唯一，可在浏览器短时缓存。"""
+    jpeg = await run_in_threadpool(workspace.screenshot_thumbnail, request.query_params.get('name'))
+    return Response(jpeg, media_type='image/jpeg', headers={'Cache-Control': 'private, max-age=3600'})
+
+
 async def api_template_image(request):
     path = workspace.asset_path(request.query_params.get('feature'), request.query_params.get('name'))
     image = workspace.read_rgb(path)
@@ -165,12 +184,16 @@ async def api_template_save(request):
     return JSONResponse(workspace.mutate(await read_json(request)))
 
 
+async def api_template_refresh(request):
+    return JSONResponse(workspace.refresh_assets(await read_json(request)))
+
+
 async def api_template_delete(request):
     return JSONResponse(workspace.mutate(await read_json(request), deleting=True))
 
 
 async def history_review(request):
-    return FileResponse(PAGES_ROOT / 'history.html')
+    return render_page('history.html')
 
 
 async def api_history(request):
@@ -235,6 +258,16 @@ async def api_session_new(request):
                                          body.get('position'), phase, model.load_rules())
     set_current_event_id(event_id)
     return JSONResponse(state_payload(event_id, session))
+
+
+async def api_session_from_event(request):
+    body = await read_json(request)
+    if body is None:
+        return JSONResponse({'error': '请求体不是合法 JSON (需 UTF-8)'}, status_code=400)
+    event_id = str(body.get('event_id', '')).strip()
+    session, created = model.open_event_session(event_id, body.get('phase', 'day1'), model.load_rules())
+    set_current_event_id(event_id)
+    return JSONResponse(dict(state_payload(event_id, session), created_session=created))
 
 
 async def api_session_open(request):
@@ -395,8 +428,10 @@ async def api_propose(request):
     if session is None:
         return JSONResponse({'error': '请先新建/打开会话'}, status_code=400)
     try:
-        model.propose(session, body['name'], body['source'], body['box'],
-                      mode=body.get('mode'), proposer=body.get('proposer', 'user'))
+        template = model.propose(session, body['name'], body['source'], body['box'],
+                                 mode=body.get('mode'), proposer=body.get('proposer', 'user'))
+        if body.get('confirm') is True:
+            model.set_status(session, template['name'], 'confirmed')
     except (ValueError, FileNotFoundError, KeyError) as e:
         return JSONResponse({'error': str(e)}, status_code=400)
     model.save_session(session)
@@ -494,7 +529,7 @@ async def api_export(request):
     if session is None:
         return JSONResponse({'error': '请先新建/打开会话'}, status_code=400)
     try:
-        result = model.export_session(session, model.load_rules())
+        result = model.export_session(session, model.load_rules(), allow_partial=True)
     except (ValueError, OSError) as e:
         logger.error(f'Export failed: {e}')
         return JSONResponse({'error': str(e)}, status_code=400 if isinstance(e, ValueError) else 500)
@@ -547,9 +582,11 @@ def create_app():
         Route('/api/templates/features', api_template_features),
         Route('/api/templates/assets', api_template_assets),
         Route('/api/templates/upload', api_template_upload, methods=['POST']),
+        Route('/api/templates/thumbnail', api_template_thumbnail),
         Route('/api/templates/image', api_template_image),
         Route('/api/templates/preview', api_template_preview, methods=['POST']),
         Route('/api/templates/save', api_template_save, methods=['POST']),
+        Route('/api/templates/refresh', api_template_refresh, methods=['POST']),
         Route('/api/templates/delete', api_template_delete, methods=['POST']),
         Route('/history', history_review),
         Mount('/static', app=StaticFiles(directory=STATIC_ROOT), name='static'),
@@ -559,6 +596,7 @@ def create_app():
         Route('/api/sessions', api_sessions),
         Route('/api/session/new', api_session_new, methods=['POST']),
         Route('/api/session/open', api_session_open, methods=['POST']),
+        Route('/api/session/from-event', api_session_from_event, methods=['POST']),
         Route('/api/session/phase', api_session_phase, methods=['POST']),
         Route('/api/session/delete', api_session_delete, methods=['POST']),
         Route('/api/browse', api_browse),
