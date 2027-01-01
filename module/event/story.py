@@ -245,7 +245,12 @@ class EventStory(EventBase):
     def story(self, skip_first_screenshot=True):
         logger.hr('EVENT PROGRESSION AND FREE TICKETS', 2)
         modes = self.story_modes()
-        if not self.config.StoryStage_AutoPush:
+        # 双章节活动每个阶段的主页模板不同，不能用第一章模板探测尚未开放的第二章。
+        if self.event.type == 3:
+            target = f'{self.event.story_part}_{self.event.story_difficulty}'.lower()
+            if target in modes:
+                modes = modes[:modes.index(target) + 1]
+        elif not self.config.StoryStage_AutoPush:
             part = getattr(self.config, 'EventInfo_StoryPart', 'Story_1').lower()
             difficulty = getattr(self.config, 'EventInfo_StoryDifficulty', 'Hard').lower()
             target = f'{part}_{difficulty}'

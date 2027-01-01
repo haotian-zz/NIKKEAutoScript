@@ -143,6 +143,17 @@ class EventProgressionTests(unittest.TestCase):
         self.assertIn(('sweep', 'story_1_normal'), run.actions)
         self.assertEqual(run.actions.count(('try', 'story_1_hard')), 2)
 
+    def test_split_story_does_not_probe_future_phases(self):
+        pages = ['story_1_normal', 'story_2_normal', 'story_2_hard']
+        for index, page in enumerate(pages):
+            with self.subTest(page=page):
+                run = Runner(kind=3, unlocked=pages)
+                run.event.story_part, run.event.story_difficulty = page.title().rsplit('_', 1)
+                run.story()
+                self.assertEqual([p for action, p in run.actions if action == 'try'], [page])
+                self.assertIn(('push', page), run.actions)
+                self.assertIn(('sweep', page), run.actions)
+
     def test_large_event_walks_three_pages(self):
         run = Runner(kind=1, releases={'story_1_normal': ['story_2_normal'],
                                       'story_2_normal': ['story_2_hard']})
@@ -254,19 +265,19 @@ class EventTicketTests(unittest.TestCase):
         return value, script
 
     def test_missing_map_counter_is_confirmed_on_event_home(self):
-        tickets, script = self.check_counter(['', '', '', '', '0/5'])
+        tickets, script = self.check_counter([''] * 5 + ['0/5'])
         self.assertEqual(tickets, 0)
         script.back_to_event.assert_called_once()
         script.device.screenshot.assert_called_once()
         script.open_story_page.assert_not_called()
 
     def test_remaining_tickets_restore_story_page_for_sweeping(self):
-        tickets, script = self.check_counter(['', '', '', '', '17/5'])
+        tickets, script = self.check_counter([''] * 5 + ['17/5'])
         self.assertEqual(tickets, 17)
         script.open_story_page.assert_called_once_with('story_1_hard')
 
     def test_unreadable_home_counter_stays_unknown(self):
-        tickets, script = self.check_counter(['', '', '', '', '', '', '', ''])
+        tickets, script = self.check_counter([''] * 10)
         self.assertIsNone(tickets)
         script.open_story_page.assert_called_once_with('story_1_hard')
 
@@ -282,13 +293,18 @@ class EventTicketTests(unittest.TestCase):
         self.assertEqual(tickets, 0)
         script.back_to_event.assert_not_called()
 
+    def test_fifth_counter_is_read_before_leaving_the_map(self):
+        tickets, script = self.check_counter([''] * 4 + ['0/5'])
+        self.assertEqual(tickets, 0)
+        script.back_to_event.assert_not_called()
+
     def test_missing_slash_requires_second_explicit_fraction_reading(self):
         tickets, script = self.check_counter(['05', '0/5'])
         self.assertEqual(tickets, 0)
         script.back_to_event.assert_not_called()
 
     def test_counter_fragments_cannot_be_joined_into_zero(self):
-        tickets, script = self.check_counter(['0/', '5', '', '', '', '', '', '', ''])
+        tickets, script = self.check_counter(['0/', '5'] + [''] * 9)
         self.assertIsNone(tickets)
 
 
