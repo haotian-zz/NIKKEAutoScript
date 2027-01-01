@@ -30,21 +30,33 @@ def check_attendance(task, read=read_text):
     if read(task, (4, 452, 100, 486)) != 'RAIDRUSH':
         return None
 
-    def wait_for(predicate):
+    def wait_for(predicate, stable=1):
+        streak = 0
         for _ in range(8):
             task.device.sleep(0.6)
             task.device.screenshot()
             value = predicate()
-            if value:
+            streak = streak + 1 if value else 0
+            if streak >= stable:
                 return value
         return None
 
+    def can_open():
+        return (read(task, (0, 26, 108, 64)) == '突击狂潮'
+                and read(task, (319, 907, 404, 944)) == '签到')
+
     task.device.click_xy(50, 435)
-    if not wait_for(lambda: read(task, (0, 26, 108, 64)) == '突击狂潮'
-                    and read(task, (319, 907, 404, 944)) == '签到'):
-        return 'unknown'
-    task.device.click_xy(358, 873)
-    state = wait_for(lambda: claim_state(task, read))
+    # 实录：标题和签到文字刚出现时仍在播放转场，第一次点击可能没有生效。
+    # 只在入口持续可见时重新打开，绝不重试「全部领取」。
+    for _ in range(2):
+        if not wait_for(can_open, stable=2):
+            return 'unknown'
+        task.device.click_xy(358, 873)
+        state = wait_for(lambda: claim_state(task, read))
+        if state:
+            break
+        if not can_open():
+            return 'unknown'
     if state != 'ready':
         return state or 'unknown'
     task.device.click_xy(520, 1210)

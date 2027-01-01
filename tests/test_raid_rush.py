@@ -33,7 +33,7 @@ class RaidRushTest(unittest.TestCase):
         result = check_attendance(task, read)
         return result, [call.args for call in task.device.click_xy.call_args_list]
 
-    entry = ['RAIDRUSH', '突击狂潮', '签到']
+    entry = ['RAIDRUSH'] + ['突击狂潮', '签到'] * 2
     panel = ['活动期间，根据累积登录天数，可获得相应奖励。', '全部领取']
     ready = (71, 124, 230)
     done = (94, 105, 118)
@@ -42,6 +42,12 @@ class RaidRushTest(unittest.TestCase):
         result, clicks = self.play(self.entry + self.panel + ['点击领取奖励'] + self.panel, [self.ready, self.done])
         self.assertEqual('claimed', result)
         self.assertEqual([(50, 435), (358, 873), (520, 1210), (362, 820)], clicks)
+
+    def test_early_press_only_retries_the_verified_entry(self):
+        entry_again = ['突击狂潮', '签到'] * 3
+        result, clicks = self.play(self.entry + [''] * 8 + entry_again + self.panel, [self.done])
+        self.assertEqual('done', result)
+        self.assertEqual([(50, 435), (358, 873), (358, 873)], clicks)
 
     def test_already_claimed(self):
         self.assertEqual(('done', [(50, 435), (358, 873)]), self.play(self.entry + self.panel, [self.done]))
