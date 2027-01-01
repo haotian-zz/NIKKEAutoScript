@@ -255,14 +255,22 @@ class EventSweepTests(unittest.TestCase):
 
 
 class EventTicketTests(unittest.TestCase):
-    def check_counter(self, texts):
-        script = SimpleNamespace(device=Mock(image=object()),
+    def check_counter(self, texts, kind=1):
+        script = SimpleNamespace(device=Mock(image=object()), event=SimpleNamespace(type=kind),
                                  config=SimpleNamespace(Optimization_OcrModelType='mobile'),
                                  back_to_event=Mock(), open_story_page=Mock(return_value=True))
         ocr = Mock(side_effect=[SimpleNamespace(ocr=Mock(return_value={'text': text})) for text in texts])
         with patch.dict(namespace, Ocr=ocr):
             value = namespace['event_tickets'](script, 'story_1_hard')
         return value, script
+
+    def test_split_story_reads_bonus_row_on_map_only(self):
+        tickets, script = self.check_counter(['0/5'], kind=3)
+        self.assertEqual(tickets, 0)
+        script.back_to_event.assert_not_called()
+        tickets, script = self.check_counter([''] * 6 + ['0/5'], kind=3)
+        self.assertEqual(tickets, 0)
+        script.back_to_event.assert_called_once()
 
     def test_missing_map_counter_is_confirmed_on_event_home(self):
         tickets, script = self.check_counter([''] * 5 + ['0/5'])

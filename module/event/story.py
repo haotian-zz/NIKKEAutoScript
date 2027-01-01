@@ -466,7 +466,7 @@ class EventStory(EventBase):
 
 
     def event_tickets(self, open_story=None):
-        def read_counter():
+        def read_counter(on_map=False):
             # The counter is absent on some story maps and hidden by stage panels.
             # Read each location independently so unrelated OCR cannot form a fake fraction.
             # 2026-12-05 A.C.P.U.: the counter sits top-right of the stage list, right of the snowflake (0/5 at x≈595, y≈90).
@@ -474,8 +474,12 @@ class EventStory(EventBase):
             # 前三个区域都读不到，没票时被当成「未确认为零」重启 3 次、整轮 DailyFull 中断。
             # 2026-12-16 A.C.P.U. X-MAS 困难页：同一个「❄ 0/5」上移到 y≈205-245（x≈440-500），
             # 第四个区域又读不到，同样重启 3 次后 DailyFull 中断。
-            for area in ((350, 10, 460, 85), (520, 305, 705, 350), (550, 70, 660, 112), (400, 255, 530, 305),
-                         (400, 200, 530, 250)):
+            areas = ((350, 10, 460, 85), (520, 305, 705, 350), (550, 70, 660, 112), (400, 255, 530, 305),
+                     (400, 200, 530, 250))
+            # 2027-01-01 FAIRY TALE'S END 双章节地图的票数在加成奖励右侧，中心约 (396, 320)。
+            if on_map and self.event.type == 3:
+                areas = ((365, 303, 437, 338), *areas)
+            for area in areas:
                 result = Ocr(area, name='EVENT_FREE_TICKETS',
                              model_type=self.config.Optimization_OcrModelType).ocr(self.device.image)
                 match = re.fullmatch(r'\s*(\d+)\s*[/／]\s*5\s*', result['text'])
@@ -490,7 +494,7 @@ class EventStory(EventBase):
                     return int(match[1])
             return None
 
-        tickets = read_counter()
+        tickets = read_counter(on_map=open_story is not None)
         if tickets is None and open_story is not None:
             self.back_to_event()
             self.device.screenshot()
