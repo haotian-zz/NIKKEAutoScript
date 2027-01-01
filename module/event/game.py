@@ -58,5 +58,5 @@ class EventGame(EventBase):
     @Config.when(EVENT_MINI_GAME=False)
     def game(self):
         logger.hr('START EVENT GAME', 2)
-        logger.info('Game not support in this event')
+        logger.info(f'Game not support in this event: {self.event.id}')
         report('skipped', '本活动没有受支持的小游戏')
