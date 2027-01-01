@@ -1,4 +1,5 @@
 from functools import cached_property
+from module.execution.context import report
 
 from module.base.timer import Timer
 from module.base.utils import _area_offset, crop, point2str
@@ -279,11 +280,14 @@ class SimulationRoom(UI):
                 self.ui_ensure(page_ark)
             self.ensure_into_simulation()
             self._run()
+            report('success', '已完成配置范围内的模拟室')
         except GamePageUnknownError:
+            report('blocked', '存在未结束的模拟室进度', '请先结束当前模拟，或检查配置后再试')
             logger.error('The simulation has already been started')
             logger.critical('Please end the current simulation and restart it')
             self.handle_failed()
         except OperationFailed:
+            report('blocked', '模拟室战斗未通过', '可调整队伍或降低难度后再试')
             logger.warning('failed to overcome the current battle, will skip simulation task')
             self.handle_failed()
         self.config.task_delay(schedule=True)
@@ -314,6 +318,10 @@ class SimulationRoom(UI):
                 continue
 
     def ensure_into_simulation(self, skip_first_screenshot=True):
+        """进入指定模拟区域，快速模拟不可用时回退到普通模拟。
+
+        仅在难度选择面板持续停留 15 秒时回退，不在正常的快速模拟战斗中切换模式。
+        """
         ensure_timer = Timer(2, count=5)
         click_timer = Timer(0.3)
 
@@ -354,6 +362,8 @@ class SimulationRoom(UI):
         click_timer.reset()
 
         selected = False
+        quick_simulation = self.config.SimulationRoom_QuickSimulation
+        quick_timeout = Timer(15, count=15).start()
         while 1:
             if skip_first_screenshot:
                 skip_first_screenshot = False
@@ -407,7 +417,15 @@ class SimulationRoom(UI):
                 click_timer.reset()
                 continue
 
-            if self.config.SimulationRoom_QuickSimulation:
+            if (
+                quick_simulation
+                and quick_timeout.reached()
+                and self.appear(DIFFICULTY_AREA_CHECK, offset=(30, 30))
+            ):
+                logger.warning('Quick simulation unavailable: use the configured ordinary simulation area')
+                quick_simulation = False
+
+            if quick_simulation:
                 if (
                     click_timer.reached()
                     and not self.appear(END_SIMULATION, offset=(30, 30), static=False)

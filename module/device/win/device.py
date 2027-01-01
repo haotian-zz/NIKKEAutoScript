@@ -55,17 +55,34 @@ class Device(AppControl, Automation):
                     # raise RequestHumanTakeover
 
     def screenshot(self):
-        """
-        截图
+        """取得可交给任务的画面，先关闭剧情，最多等待一分钟并支持用户停止。
 
-        Returns:
-            np.ndarray:
+        剧情按钮防抖时仍继续截图，避免旧的四帧上限把未关闭的剧情泄漏给导航。
+        只在检测到剧情后建立等待保护，正常截图不额外创建定时器或调用 OCR。
+        卡死恢复（上游 handle_stuck）处理了当前画面时重新截图。
         """
-        while 1:
+        from module.handler.story_priority import skip_story_frame
+        from module.base.watchdog import WaitGuard
+        story_guard = None
+        while True:
             super().screenshot()
             self.image = self.current_window.image
             if getattr(self.config, 'Optimization_SaveDebugScreenshot', False):
                 save_debug_screenshot(self.image, self.config.config_name)
+            if skip_story_frame(self):
+                if story_guard is None:
+                    story_guard = WaitGuard(self, '跳过剧情', timeout=60, warn_after=15)
+                story_guard.check()
+                stop = getattr(self.config, 'stop_event', None)
+                if stop is not None and stop.is_set():
+                    from module.config.config import TaskEnd
+                    raise TaskEnd
+                self.sleep(0.2)
+                continue
+            guard = getattr(self, '_execution_guard', None)
+            if guard is not None:
+                guard.check()
+            self.image = self.current_window.image
             publish_preview_frame(self.image)
             if not self.stuck_record_check():
                 return self.image

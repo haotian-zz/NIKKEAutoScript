@@ -31,6 +31,31 @@ START_GONE = 'gone'
 START_CANCELLED = 'cancelled'
 
 
+def enqueue_renderable(target, item):
+    """向有界网页日志队列非阻塞投递，消费停顿时不累积无限对象或阻塞任务。
+
+    DEBUG在满队列时直接丢弃；其他级别可替换最旧条目，完整文件日志仍由独立处理器保存。
+    消费进程退出造成的管道错误仅终止该次网页投递，不影响游戏执行或文件日志。
+    """
+    try:
+        try:
+            target.put_nowait(item)
+            return
+        except queue.Full:
+            if item[0] < logging.INFO:
+                return
+        try:
+            target.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            target.put_nowait(item)
+        except queue.Full:
+            pass
+    except (BrokenPipeError, EOFError, OSError):
+        return
+
+
 class ProcessManager:
     _processes: Dict[str, "ProcessManager"] = {}
     # get_manager 的 check-then-act 必须加锁：后端启动时编排器线程与
@@ -40,7 +65,8 @@ class ProcessManager:
 
     def __init__(self, config_name: str = "nkas") -> None:
         self.config_name = config_name
-        self._renderable_queue: queue.Queue[Tuple[int, ConsoleRenderable]] = State.manager.Queue()
+        self._lifecycle_lock = threading.RLock()
+        self._renderable_queue: queue.Queue[Tuple[int, ConsoleRenderable]] = State.manager.Queue(maxsize=2048)
         # Replay buffer entries are (levelno, renderable).  Retention is per
         # level class so a debug flood cannot push info/warn/error lines out
         # of the replay: the SPA filter defaults to info and would otherwise
@@ -153,8 +179,14 @@ class ProcessManager:
                 if handler.is_alive():
                     raise RuntimeError('Previous worker queue handler has not finished')
         sessions().prepare()
+        # fork：上一次执行进程已退出但简报还挂着的，标记为未确认
+        from module.execution.store import ExecutionStore
+        ExecutionStore().interrupt(self.config_name, '上一次执行进程已退出，操作结果尚未确认',
+                                   include_queued=False)
         if func is None:
             func = get_config_mod(self.config_name)
+        self._retry_worker = func == 'execution_retry'
+        self._stopping = False
         stopped = Event()
         parent, child = Pipe()
         process = Process(
@@ -289,6 +321,7 @@ class ProcessManager:
         from module.device.adb.virtual_display_session import sessions
         process, name, generation = self.request_stop() if request is None else request
         with self._lifecycle_lock:
+            self._stopping = True
             if process is not self._process or name != self.config_name or generation != self.generation:
                 return False
             was_alive = self.alive
@@ -310,6 +343,8 @@ class ProcessManager:
                     raise RuntimeError('Virtual display startup cancellation is still pending')
             if was_alive:
                 self._run_stop_cleanup()
+            from module.execution.store import ExecutionStore
+            ExecutionStore().interrupt(self.config_name)
             if self.thd_log_queue_handler is not None:
                 self.thd_log_queue_handler.join(timeout=1)
             if self.thd_preview_handler is not None:
@@ -526,6 +561,14 @@ class ProcessManager:
             self._trim_renderables()
             self._publish_log(log)
         logger.info("End of log queue handler loop")
+        if getattr(self, '_retry_worker', False) and not getattr(self, '_stopping', False):
+            from module.execution.store import ExecutionStore
+            if self._process.exitcode not in (0, None):
+                ExecutionStore().interrupt(self.config_name, '执行进程异常退出，其余补做已停止')
+            elif ExecutionStore().has_retry(self.config_name):
+                # A request may have arrived after the one-shot worker drained its last job.
+                self.thd_log_queue_handler = None
+                self.start('execution_retry')
 
     def _trim_renderables(self) -> None:
         # Evict the oldest entry of whichever level class is over its limit;
@@ -646,7 +689,7 @@ class ProcessManager:
             logger.info("Electron detected, remove log output to stdout")
             from module.logger import console_hdlr
             logger.removeHandler(console_hdlr)
-        set_func_logger(func=q.put)
+        set_func_logger(func=lambda item: enqueue_renderable(q, item))
         set_preview_queue(pq, preview_wanted)
 
         from module.ocr.models import set_shared_ocr_server
@@ -663,7 +706,11 @@ class ProcessManager:
         NikkeConfig.stop_event = stop_events
         try:
             # Run nkas
-            if func == "nkas":
+            if func == 'execution_retry':
+                from main import NikkeAutoScript
+                NikkeAutoScript.stop_event = e
+                NikkeAutoScript(config_name=config_name).loop_retries()
+            elif func == "nkas":
                 from main import NikkeAutoScript
 
                 NikkeAutoScript.stop_event = stop_events
@@ -686,6 +733,8 @@ class ProcessManager:
         except Exception as e:
             logger.exception(e)
         finally:
+            from module.execution.store import ExecutionStore
+            ExecutionStore().interrupt(config_name, worker_pid=os.getpid(), include_queued=False)
             if worker_stop is not None:
                 worker_stop.set()
             if display_pipe is not None:

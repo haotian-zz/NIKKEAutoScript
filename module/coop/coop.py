@@ -1,9 +1,11 @@
 from typing_extensions import deprecated
+from module.execution.context import report
 
 from module.base.langs import Langs
 from module.base.timer import Timer
 from module.base.utils import crop
 from module.coop.assets import *
+from module.base.watchdog import save_wait_image
 from module.logger import logger
 from module.ocr.ocr import Digit, Ocr
 from module.simulation_room.assets import AUTO_BURST, AUTO_SHOOT, END_FIGHTING
@@ -171,7 +173,8 @@ class Coop(UI):
             else:
                 self.device.screenshot()
 
-            if self.appear(MAIN_CHECK, offset=10) and self.appear_then_click(COOP, offset=10, interval=3, static=False):
+            # 大厅左列的 COOP 图标；只在左列上下找，旧的细条模板全屏搜会误点顶部资源栏
+            if self.appear(MAIN_CHECK, offset=10) and self.appear_then_click(COOP, offset=(20, 300), interval=3):
                 logger.info('Enter Coop')
                 continue
 
@@ -180,6 +183,7 @@ class Coop(UI):
 
             if confirm_timer.reached():
                 logger.error('Coop not found')
+                save_wait_image(self.device, 'coop_not_found')
                 raise CoopIsUnavailable
 
         if self.free_opportunity_remain and not self.dateline:
@@ -291,8 +295,8 @@ class Coop(UI):
 
             self.ensure_into_coop_from_icon()
         except CoopIsUnavailable:
-            pass
+            report('unknown', '协同作战入口未确认', '可能未开放，也可能入口未识别；本次没有确认实战', retryable=True)
         except NoOpportunityRemain:
-            pass
+            report('success', '协同作战免费次数已用完')
 
         self.config.task_delay(schedule=True)

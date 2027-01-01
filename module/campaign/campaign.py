@@ -1,501 +1,576 @@
-"""纯 3D 自动主线剧情、跨章补漏与收集品任务统一入口。"""
+"""自动主线剧情与收集品任务的公共准备流程。"""
 
-from functools import cached_property
 import time
+from functools import cached_property
 
 import cv2
 
 from module.base.base import ModuleBase
+from module.base.timer import Timer
 from module.base.utils import publish_preview_frame
-from module.campaign.collectible_runner import (
-    scan_and_enter_next_chapter,
-    scan_and_enter_next_cleanup_chapter,
-    verify_chapter_cleared_for_collectibles,
-)
-from module.campaign.collectible_store import CollectibleStore
-from module.campaign.dependencies import ensure_runtime
-from module.campaign.navigation.interact import BattleFailed
-from module.campaign.noncombat import CampaignSceneController, SceneRequired
-from module.campaign.planning.state import WorldState
-from module.campaign.scene_session import CampaignSceneSession
-from module.campaign.session import CampaignSession, build_webui_snapshot, describe_observation
-from module.campaign.timing import Stopwatch
 from module.campaign.vision.chapter import CLIENT_SIZE, chapter_identity
-from module.campaign.vision.frame import (
-    EXPANDED_ROI,
-    minimap_closed as is_minimap_closed,
-    minimap_state as detect_minimap_state,
-)
-from module.campaign.vision.observer import CampaignObserver
-from module.campaign.vision.relic_ocr import read_minimap_relic_progress
-from module.campaign.window import WindowChanged
-from module.campaign.world.catalog import (
-    COLLECTIBLE_DIFFICULTIES,
-    DEFAULT_CAMPAIGN_DATA_ROOT,
-    SUPPORTED_DIFFICULTIES,
-    load_chapter_world,
-    verify_package,
-)
+from module.campaign.map.map_state import StaticMap
+from module.campaign.map.catalog import chapter_map
+from module.campaign.vision.minimap import map_visible, minimap_control_visible
+from module.campaign.vision.observation import EXPANDED_ROI, CampaignObserver
+from module.campaign.report import (GOAL_REASONS, LOCALIZATION, MINIMAP_MODES, direction_text, label, points_text)
+from module.campaign.timing import Stopwatch
 from module.config.config import TaskEnd
 from module.exception import RequestHumanTakeover
 from module.logger import logger
 from module.ocr.ocr import Ocr
 from module.webui.resource import resource_manager
 
-# 小地图被关闭时左上角水滴箭头控件坐标与展开面板最小化按钮坐标（1776×999 客户区）
+# 同一进程内每隔若干小时才重新访问远端，避免每次任务都查一遍资源仓库。
+RESOURCE_RECHECK_SECONDS = 6 * 3600
+RESOURCE_SYNC_TIMEOUT = 1800
+# 小地图被关闭时左上角水滴箭头控件的客户区点击坐标；与采集器 args.map_open 同源（紧凑展开按钮）。
 MINIMAP_TOGGLE_POSITION = (42, 98)
+# 展开面板左上角的最小化按钮；与 navigation.controls.MAP_MINIMIZE 同源。
 MINIMAP_COLLAPSE_POSITION = (EXPANDED_ROI[0] + 14, EXPANDED_ROI[1] - 11)
+# 小地图重新打开后的面板动画等待秒数；采集器 wait_for 也按 1.2s 预留动画时间。
 MINIMAP_REOPEN_WAIT_SECONDS = 1.5
+# 展开大地图的点击次数上限：面板动画期间、或点击落在战斗加载画面上时，第一次点击会被吃掉。
+# 重试仍然安全，因为每次点击之前都会重新确认面板还没展开（那个控件是开合开关）。
+MINIMAP_EXPAND_ATTEMPTS = 2
+# 展开面板内拖动后等待地图回正／停稳的秒数。
+MINIMAP_PAN_SETTLE_SECONDS = 1.0
+# 一次平移的客户区像素位移，以及各次重试的方向循环（右、下、左）。
+# 位移不可过大：小队圆环会随视图平移移出面板，cropped_minimap 就找不到小队了；
+# 方向轮流用是为了让视图始终围着小队附近转，而不是一路漂到章节边缘。
+MINIMAP_PAN_PIXELS = 140
+MINIMAP_PAN_DIRECTIONS = ((1, 0), (0, 1), (-1, 0))
+# 小队定位的总尝试次数：第 1 次紧凑小地图，第 2 次展开大地图，之后在展开面板内平移后重判。
+SQUAD_LOCATE_ATTEMPTS = 4
+# 主线剧情界面检查的帧数与帧间隔：单帧 OCR 会被过场动画、技能特效或弹窗干扰，
+# 连续这么多帧都读不到右下角章节角标才判定当前不在主线地图。
 MAIN_STORY_PAGE_FRAMES = 3
 MAIN_STORY_PAGE_INTERVAL = 0.5
-CAMPAIGN_HOME_RESTART_LIMIT = 1
 
 
 class Campaign(ModuleBase):
-    """自动主线推图/补漏（auto_main_story）与收集品（auto_main_collectible）统一 3D 任务入口。"""
+    """自动主线任务的公共基类：校验分辨率、准备地图资源并确认当前章节与小队位置。
+
+    章节、资源检查时间等状态都挂在类上而不是实例上，同一进程内多次建任务实例时共用，
+    避免每个任务都重新查一遍资源仓库；地图静态层与目标选择器按章节缓存，换章才重建。
+    last_snapshot 保存章节确认时那一帧的观测结果，定位已经确认过时不必再配准一次。
+    run_state 是跨帧累积的运行状态，按每次任务重建：上一次任务见过的敌人与封锁不能直接拿来用。
+    """
 
     RESOLUTION = CLIENT_SIZE
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.current_chapter = None
-        self.current_difficulty = None
-        self.last_observation = None
-        self.scene_controller = None
-        self.clear_side_stages = False
+    current_chapter = None
+    current_difficulty = None
+    resources_checked_at = 0.0
+    chart = None
+    target_finder = None
+    target_finder_chapter = None
+    last_snapshot = None
+    last_goal = None
+    state = None
+    cut = None
 
     @cached_property
     def chapter_ocr(self):
-        """右下角章节号与 NORMAL/HARD/STORY 难度共用的 OCR 实例。"""
+        """章节号与难度共用的 OCR 实例。
+
+        识别对象只有数字和 NORMAL/HARD，候选词表留空走直接识别；模型类型跟随优化设置，
+        保证与其它任务使用同一套 OCR 模型，不额外占用显存。
+        """
         return Ocr([], name='CampaignIdentity', lang='ch', model_type=self.config.Optimization_OcrModelType)
 
     @cached_property
-    def observer(self) -> CampaignObserver:
-        """跨帧复用章节 3D 世界、定位器与 ONNX 模型的观测引擎。"""
+    def observer(self):
+        """章节快照观测器，整个任务生命周期内只建一个。
+
+        观测器内部会缓存章节底图与配准器，复用同一实例才能命中缓存；每次新建都要重新加载地图。
+        """
         return CampaignObserver()
 
     def ensure_resources(self):
-        """校验本地 campaign 3D 数据包与推图 YOLO 模型已就绪。"""
-        logger.hr('检查推图资源', level=2)
-        ok, issues = verify_package(DEFAULT_CAMPAIGN_DATA_ROOT)
-        if not ok:
-            logger.error(f'本地推图数据包校验失败：{"；".join(issues[:3])}')
-            logger.error('请前往侧边栏「资源」页下载或修复剧情推图资源后再启动。')
+        """运行前确认章节地图资源存在且为最新；缺失或过期时在任务内同步，本地没有资源又同步不了则交给人工。"""
+        if time.time() - Campaign.resources_checked_at < RESOURCE_RECHECK_SECONDS:
+            return
+        logger.hr('检查地图资源', level=2)
+        status = resource_manager.status(check=True)
+        condition, local = status['condition'], status['local']
+        if condition == 'latest':
+            logger.info(f"地图资源已是最新：版本 {local.get('version')}")
+        elif condition in ('missing', 'outdated'):
+            logger.info('本地没有地图资源，开始同步…' if condition == 'missing' else '地图资源有新版本，开始同步…')
+            self.wait_resource_sync()
+        elif local['exists']:
+            logger.warning(f"无法检查地图资源更新，继续使用本地版本：{status['remote'].get('error')}")
+        else:
+            logger.error(f"无法访问资源仓库，且本地没有地图资源：{status['remote'].get('error')}")
             raise RequestHumanTakeover
+        Campaign.resources_checked_at = time.time()
 
-        local = resource_manager.local()
-        campaign_mod = local.get('modules', {}).get('campaign', {})
-        version = campaign_mod.get('version') or local.get('version') or 'local'
-        logger.info(f'推图数据包已就绪（51 章校验通过，资源版本：{version}）')
-        try:
-            status = resource_manager.status(check=True)
-            if status.get('condition') == 'outdated':
-                remote_ver = status.get('remote', {}).get('version') or (status.get('remote', {}).get('sha') or '')[:8]
-                suffix = f'（远端 {remote_ver}）' if remote_ver else ''
-                logger.warning(f'检测到扩展资源有新版本可用{suffix}，本次继续使用本地资源运行。')
-        except (OSError, ValueError) as exc:
-            logger.warning(f'检查扩展资源更新失败，继续使用本地资源运行：{exc}')
+    def wait_resource_sync(self):
+        """阻塞等待后台同步线程结束，把进度转发到任务日志；停止请求和超时都会放弃等待。"""
+        if not resource_manager.start_sync():
+            logger.info('资源同步已在进行，等待完成…')
+        timeout = Timer(RESOURCE_SYNC_TIMEOUT).start()
+        last = None
+        while resource_manager.state == 'syncing':
+            if self.config.stop_event is not None and self.config.stop_event.is_set():
+                raise TaskEnd
+            line = resource_manager.log[-1] if resource_manager.log else None
+            if line and line != last:
+                logger.info(line)
+                last = line
+            if timeout.reached():
+                logger.error('地图资源同步超时。')
+                break
+            time.sleep(1)
+        status = resource_manager.status(check=False)
+        line = status['log'][-1] if status['log'] else None
+        if line and line != last:
+            logger.info(line)
+        if status['state'] == 'finish':
+            logger.info(f"地图资源同步完成：版本 {status['local'].get('version')}")
+            return
+        if status['local']['exists']:
+            logger.warning(f"地图资源同步未完成，继续使用本地版本：{status['error'] or '超时'}")
+            return
+        logger.error(f"地图资源同步失败，且本地没有地图资源：{status['error'] or '超时'}")
+        raise RequestHumanTakeover
+
+    def reopen_minimap_if_closed(self, image=None, check=None, pause=None):
+        """小地图被关闭（左上角只剩水滴形箭头）时点击箭头重新打开，恢复后返回 True。
+
+        image 为可选的 1776×999 BGR 客户区截图；缺省时用当前 device.image 转 BGR 判定。
+        check / pause 可注入生产会话的输入闸门与可取消等待，默认保持既有准备流程。
+        关闭判据与采集器 reset_minimap 的 closed 态一致：控件外框可见、控件区域偏暗且紧凑面板
+        不可见。确认关闭后点击左上角箭头坐标（与采集器 map_open 同源），等待面板动画后复核；
+        重开失败或状态仍不确定只告警并返回 False，由调用方决定是否放弃本帧观测。
+        """
+        if image is None:
+            image = cv2.cvtColor(self.device.image, cv2.COLOR_RGB2BGR)
+        if not self.observer.minimap_closed(image):
+            return False
+        if check is not None:
+            check()
+            if not self.observer.minimap_closed(cv2.cvtColor(self.device.image, cv2.COLOR_RGB2BGR)):
+                return False
+        logger.warning('检测到小地图已被关闭，点击左上角箭头重新打开。')
+        self.device.click_xy(*MINIMAP_TOGGLE_POSITION)
+        (pause or self.device.sleep)(MINIMAP_REOPEN_WAIT_SECONDS)
+        self.device.screenshot()
+        image = cv2.cvtColor(self.device.image, cv2.COLOR_RGB2BGR)
+        if self.observer.minimap_closed(image):
+            logger.warning('小地图重开失败，左上角仍为关闭态。')
+            return False
+        return True
+
+    def minimap_expanded(self, image=None):
+        """当前画面是否处于展开大地图形态：中部 EXPANDED_ROI 是青蓝色的地图面板。
+
+        image 为可选的 1776×999 BGR 客户区截图；缺省时用当前 device.image 转 BGR 判定。
+        判据与观察器 minimap_mode_and_panel 的展开分支一致，只用于切换后的状态确认。
+        """
+        if image is None:
+            image = cv2.cvtColor(self.device.image, cv2.COLOR_RGB2BGR)
+        # 实录 2026-10-21（22 章）：场景中部本身是青蓝色地面，紧凑小地图仍在时也满足颜色判据，
+        # 收起连续失败而中断；与观察器一致，紧凑面板及其控件可见时一律不算展开。
+        if map_visible(image[118:273, 27:207]) and minimap_control_visible(image[76:120, 20:64]):
+            return False
+        left, top, right, bottom = EXPANDED_ROI
+        return map_visible(image[top:bottom, left:right])
+
+    def expand_minimap(self, check=None, pause=None):
+        """点击左上角控件把紧凑小地图展开成大地图面板，确认面板可见才返回 True。
+
+        check / pause 可注入生产会话闸门与可取消等待。
+        那个控件是开合开关，再点一次会把已经展开的面板收起，所以每次点击之前都重新确认面板还没展开；
+        一次点击没生效（面板动画没走完、或点击被战斗加载画面吃掉）时最多再点一次，而不是直接把失败
+        抛给上层。仍然失败就只告警并返回 False，调用方据此放弃展开形态，不要继续在展开面板里做平移。
+        """
+        for attempt in range(MINIMAP_EXPAND_ATTEMPTS):
+            if self.minimap_expanded():
+                return True
+            if check is not None:
+                check()
+                if self.minimap_expanded():
+                    return True
+            if attempt:
+                logger.warning(f'展开大地图没有生效，再点一次（{attempt + 1}/{MINIMAP_EXPAND_ATTEMPTS}）。')
+            else:
+                logger.info('展开大地图补充视野或重新定位。')
+            self.device.click_xy(*MINIMAP_TOGGLE_POSITION)
+            (pause or self.device.sleep)(MINIMAP_REOPEN_WAIT_SECONDS)
+            self.device.screenshot()
+            if self.minimap_expanded():
+                return True
+        logger.warning(f'展开大地图连续 {MINIMAP_EXPAND_ATTEMPTS} 次都没有生效，中部面板仍不可见。')
+        return False
+
+    def collapse_minimap(self, check=None, pause=None):
+        """把展开的大地图面板收起回紧凑小地图；失败只告警，不影响已经得到的定位结果。
+
+        check / pause 可注入生产会话闸门与可取消等待。
+        收起前先确认面板还在：已经是紧凑态时再点一次最小化按钮，坐标会落到场景上，
+        可能被游戏当成一次移动指令。收起后必须确认面板消失，任务结束前若仍停在大地图上，
+        后续推图会在地图盖住画面的状态下点击。
+        """
+        for _ in range(2):
+            if not self.minimap_expanded():
+                return True
+            if check is not None:
+                check()
+                if not self.minimap_expanded():
+                    return True
+            self.device.click_xy(*MINIMAP_COLLAPSE_POSITION)
+            (pause or self.device.sleep)(MINIMAP_REOPEN_WAIT_SECONDS)
+            self.device.screenshot()
+        if not self.minimap_expanded():
+            return True
+        logger.warning('展开大地图收起失败，请检查左上角小地图状态。')
+        return False
+
+    def pan_expanded_minimap(self, direction):
+        """在展开面板内沿给定方向拖动一次，换一段地图区域后再判配准。
+
+        direction 是客户区方向向量（1,0 表示向右拖），起终点以面板中心对称，位移为
+        MINIMAP_PAN_PIXELS。拖动只平移地图视图，小队本身不动：这样原本只露出一小块路的视图
+        会换成道路更完整的一段，配准的道路 IoU 与候选分差通常都会变好。拖动后等待视图停稳，
+        调用方负责重新截图并观测。
+        """
+        left, top, right, bottom = EXPANDED_ROI
+        center = ((left + right) // 2, (top + bottom) // 2)
+        half = MINIMAP_PAN_PIXELS // 2
+        dx, dy = direction
+        self.device.drag_xy((center[0] - dx * half, center[1] - dy * half),
+                            (center[0] + dx * half, center[1] + dy * half))
+        self.device.sleep(MINIMAP_PAN_SETTLE_SECONDS)
+
+    def confirm_squad_location(self, initial=None):
+        """确认小队底图位置：紧凑小地图 → 展开大地图 → 面板内平移，最多 SQUAD_LOCATE_ATTEMPTS 次。
+
+        第 1 次用紧凑小地图；失败就展开大地图重判（展开面板面积是紧凑面板的数倍，道路证据更多，
+        配准分数通常明显更高），仍失败则在面板内换一段区域再判。展开与平移都会改变画面，
+        所以退出前必须收起回紧凑形态，否则后续推图是在大地图盖住画面的状态下操作。
+        initial 是章节确认时已经观测过的那一帧快照：无论接受与否都作为第一次结果，
+        拒绝后直接展开补充新证据，避免对不变的小视野再做一次完整配准。
+        接受时打印小队在章节地图上的坐标与使用的小地图形态；未接受时保留最后一次快照并发布预览，
+        让界面能看到失败证据（具体未达标项由观察器的告警给出）。
+        """
+        logger.hr('确认小队位置', level=2)
+        identity = (self.current_chapter, self.current_difficulty)
+        if initial is not None and initial['localization'] == 'accepted':
+            logger.info(f"小队在章节地图上的位置 {points_text(initial['squad'])}"
+                        f"（{label(MINIMAP_MODES, initial['minimap']['mode'])}小地图，章节确认时已定位）")
+            return initial
+        snapshot, expanded = None, False
+        for attempt in range(1, SQUAD_LOCATE_ATTEMPTS + 1):
+            if attempt == 1 and initial is not None:
+                snapshot = initial
+                logger.info('紧凑地图已有定位结果，直接展开补充道路证据。')
+                continue
+            if attempt == 2:
+                if not self.expand_minimap():
+                    break
+                expanded = True
+            elif attempt > 2:
+                direction = MINIMAP_PAN_DIRECTIONS[(attempt - 3) % len(MINIMAP_PAN_DIRECTIONS)]
+                logger.info(f'{direction_text(direction)}挪一段视图，换个位置重新定位。')
+                self.pan_expanded_minimap(direction)
+            self.device.screenshot()
+            image = cv2.cvtColor(self.device.image, cv2.COLOR_RGB2BGR)
+            snapshot = self.observer.observe(image, identity, time.time())
+            if snapshot['localization'] == 'accepted':
+                logger.info(f"小队在章节地图上的位置 {points_text(snapshot['squad'])}"
+                            f"（{label(MINIMAP_MODES, snapshot['minimap']['mode'])}小地图，"
+                            f"第 {attempt}/{SQUAD_LOCATE_ATTEMPTS} 次尝试）")
+                break
+            logger.warning(f"第 {attempt}/{SQUAD_LOCATE_ATTEMPTS} 次未定位到小队，换一种小地图形态或视图重试。")
+        if snapshot is None or snapshot['localization'] != 'accepted':
+            status = label(LOCALIZATION, snapshot['localization']) if snapshot is not None else '没有取到画面'
+            logger.warning(f'最终未定位到小队（{status}），后续推图没有可用起点。')
+        if snapshot is not None:
+            publish_preview_frame(self.device.image, interval=0, source=self.campaign_source(snapshot))
+        if expanded:
+            self.collapse_minimap()
+        return snapshot
 
     def prepare_client(self):
-        """核对 1776×999 客户区尺寸与可见性、应用自动 HDR 并验证虚拟鼠标驱动通道。"""
+        """任务准备阶段：核对客户区尺寸与遮挡、应用自动 HDR 设置、检查虚拟鼠标通道。
+
+        与设备启动阶段（AppControl.app_start）做同样几件事，但每次进入任务都重做一遍：device
+        是长驻对象，分辨率、窗口位置、自动 HDR 和鼠标驱动通道都可能在这期间被外部改动（手动
+        拖动窗口、系统 HDR 切换、G HUB 重启），而固定坐标与点击换算全部依赖它们。
+        分辨率检查必须在资源检查之后、章节识别之前：章节号与难度的识别区域按 1776×999 客户区
+        固定，分辨率不符时识别区域会整体偏移；客户区被任务栏切掉同样会让区域偏移。
+        """
         logger.hr('准备客户区', level=2)
         width, height = self.RESOLUTION
         screen_n = self.config.PCClient_ScreenNumber
         self.device.check_resolution(width, height)
         if not self.device.ensure_client_visible(screen_n, self.config.PCClient_GameWindowPosition):
-            logger.error('游戏窗口检查未通过：窗口缺失或画面被任务栏/屏幕边缘遮挡。')
+            logger.error('游戏窗口检查未通过：窗口缺失，或游戏画面被任务栏／屏幕边缘切掉，固定坐标会整体偏移。')
             raise RequestHumanTakeover
         self.device.apply_auto_hdr_setting()
         self.device.verify_input_channel()
         logger.info(f'主线任务分辨率：{width}×{height}')
 
-    def minimap_state(self, image=None):
-        if image is None:
-            image = cv2.cvtColor(self.device.image, cv2.COLOR_RGB2BGR)
-        return detect_minimap_state(image)
+    def check_main_story_page(self):
+        """确认当前停在主线剧情界面，不在则直接判定人工介入，并返回这一帧读到的（章节号, 难度）。
 
-    def minimap_expanded(self, image=None):
-        return self.minimap_state(image) == 'expanded'
-
-    def _wait_minimap_state(self, predicate, check=None, pause=None, timeout=MINIMAP_REOPEN_WAIT_SECONDS):
-        """点击小地图开合控件后轮询等待切换完成，达到目标态即刻返回，避免固定干等 1.5s。"""
-        wait = pause or self.device.sleep
-        deadline = time.monotonic() + float(timeout)
-        wait(0.25)
-        while True:
-            if check is not None:
-                check()
+        判据是右下角的章节号与难度标识：这两处只在主线地图上显示，大厅、方舟、战斗与结算页都
+        读不到，所以任一帧读到就认为在界面内，不要求连续同值——章节号的确认仍由
+        detect_current_chapter 负责。这个检查的意义是让「任务开始时不在主线地图」在一两秒内
+        失败，而不是耗完 30 秒识别超时，更不要在错误页面上继续点小地图控件、拖动视图。
+        单帧读不到不立刻报错：过场动画、技能特效和弹窗都可能盖住角标，连续
+        MAIN_STORY_PAGE_FRAMES 帧都读不到才算不在界面。
+        必须在 prepare_client 之后调用：识别区域按 1776×999 客户区固定，分辨率不符时
+        chapter_identity 会直接抛 ValueError。
+        """
+        logger.hr('检查主线剧情界面', level=2)
+        for frame in range(1, MAIN_STORY_PAGE_FRAMES + 1):
             self.device.screenshot()
             image = cv2.cvtColor(self.device.image, cv2.COLOR_RGB2BGR)
-            if predicate(image):
-                return True
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                return False
-            wait(min(0.2, rem))
+            identity = chapter_identity(image, self.chapter_ocr)
+            if identity is not None:
+                logger.info(f'已在主线剧情界面：右下角 {identity[1].upper()} 第 {identity[0]} 章')
+                return identity
+            logger.warning(f'第 {frame}/{MAIN_STORY_PAGE_FRAMES} 帧未读到右下角章节角标。')
+            if frame < MAIN_STORY_PAGE_FRAMES:
+                self.device.sleep(MAIN_STORY_PAGE_INTERVAL)
+        logger.error('当前不在主线剧情界面：右下角读不到章节号与难度标识。请先进入主线地图，'
+                     '并确认右下角章节角标没有被弹窗或特效遮挡，然后重新运行任务。')
+        raise RequestHumanTakeover
 
-    def reopen_minimap_if_closed(self, image=None, check=None, pause=None):
-        """小地图处于关闭态时点击左上角水滴箭头重开。"""
-        if image is None:
-            image = cv2.cvtColor(self.device.image, cv2.COLOR_RGB2BGR)
-        if not is_minimap_closed(image):
-            return False
-        if check is not None:
-            check()
-        logger.warning('检测到小地图已被关闭，点击左上角箭头重新打开。')
-        self.device.click_xy(*MINIMAP_TOGGLE_POSITION)
-        return self._wait_minimap_state(
-            lambda img: not is_minimap_closed(img),
-            check=check,
-            pause=pause,
-        )
+    def detect_current_chapter(self, localize=True):
+        """连续识别主线地图右下角的章节号与难度，确认后发布一帧章节快照。
 
-    def expand_minimap(self, check=None, pause=None):
-        """最多尝试三次将小地图展开，未知状态禁止点击。"""
-        for attempt in range(3):
-            if check is not None:
-                check()
-            state = self.minimap_state()
-            if state == 'expanded':
-                return True
-            if state != 'compact':
-                raise RuntimeError('小地图状态未知，禁止点击展开控件。')
-            if attempt:
-                logger.warning(f'展开大地图未生效，重试（第 {attempt + 1} 次）。')
-            self.device.click_xy(*MINIMAP_TOGGLE_POSITION)
-            if self._wait_minimap_state(
-                lambda img: detect_minimap_state(img) == 'expanded',
-                check=check,
-                pause=pause,
-            ):
-                return True
-        return self.minimap_state() == 'expanded'
-
-    def collapse_minimap(self, check=None, pause=None):
-        """将展开的大地图收起回紧凑形态。"""
-        for _ in range(2):
-            if check is not None:
-                check()
-            state = self.minimap_state()
-            if state == 'compact':
-                return True
-            if state != 'expanded':
-                raise RuntimeError('小地图状态未知，禁止点击收起控件。')
-            self.device.click_xy(*MINIMAP_COLLAPSE_POSITION)
-            if self._wait_minimap_state(
-                lambda img: detect_minimap_state(img) == 'compact',
-                check=check,
-                pause=pause,
-            ):
-                return True
-        return self.minimap_state() == 'compact'
-
-    def _observe_confirmed_chapter(self, identity, image, captured_at: float):
-        """确认章节身份后重开被关小地图、执行首帧 3D 观测并推送 WebUI 初始快照。"""
-        self.current_chapter, self.current_difficulty = identity
-        if self.reopen_minimap_if_closed(image):
-            image = cv2.cvtColor(self.device.image, cv2.COLOR_RGB2BGR)
-            captured_at = time.time()
-        obs = self.observer.observe(image, identity, captured_at, use_warm_start=False, encode_panel=True)
-        self.last_observation = obs
-        world = load_chapter_world(identity[0], identity[1])
-        publish_preview_frame(
-            self.device.image, interval=0, source=build_webui_snapshot(world, obs)
-        )
-        logger.info(f'章节首帧观测：{describe_observation(obs)}')
-        return self.current_chapter
-
-    def detect_current_chapter(self, confirmed_identity=None, confirmed_image=None, *, allow_story=True):
-        """确认当前章节与 NORMAL/HARD/STORY 难度并执行首帧 3D 观测。
-
-        若上层场景控制器刚完成连续三帧野外 OCR 确认，直接复用已确认身份与画面，
-        不再重复执行三帧 OCR 轮询；收集品模式可传 `allow_story=False` 仅接受普通/困难。
+        OCR 单帧结果会受动画和特效影响，要求连续三帧得到相同身份才确认；任一帧识别失败会把
+        连续计数清零，30 秒内无法确认则判定为人工介入，通常是章节号被遮挡或不在主线地图。
+        确认的同时做一次观测并推送预览，让界面在任务刚开始时就能看到定位结果。
+        localize 为 False 时仅确认 UI 身份，不加载地图配准器，供主线可见目标入口使用。
         """
-        allowed_difficulties = SUPPORTED_DIFFICULTIES if allow_story else COLLECTIBLE_DIFFICULTIES
-        if (
-            confirmed_identity is not None
-            and confirmed_identity[1] in allowed_difficulties
-            and confirmed_image is not None
-        ):
-            logger.info(f'复用场景接管确认章节：{confirmed_identity[1].upper()} 第 {confirmed_identity[0]} 章')
-            return self._observe_confirmed_chapter(confirmed_identity, confirmed_image, time.time())
-
-        logger.hr('确认主线章节与难度', level=2)
+        logger.hr('确认主线章节', level=2)
         self.current_chapter = self.current_difficulty = None
         reader = self.chapter_ocr
-        previous, stable, missing_frames = None, 0, 0
-        page_confirmed = False
-
-        while True:
+        timeout = Timer(30).start()
+        previous, stable, missing_logged = None, 0, False
+        while 1:
             if self.config.stop_event is not None and self.config.stop_event.is_set():
                 raise TaskEnd
             self.device.screenshot()
             captured_at = time.time()
+            # 设备截图统一为 RGB，OCR 与地图检测的 ndarray 输入使用 BGR。
             image = cv2.cvtColor(self.device.image, cv2.COLOR_RGB2BGR)
-            if self.scene_controller is not None:
-                self.scene_controller.raise_if_needed(image)
-            identity = chapter_identity(image, reader, include_story=allow_story)
+            # 小地图被关闭时先点箭头重开再识别，否则快照会一直缺小地图导致推图无法继续。
+            if self.reopen_minimap_if_closed(image):
+                image = cv2.cvtColor(self.device.image, cv2.COLOR_RGB2BGR)
+            identity = chapter_identity(image, reader)
             if identity is None:
-                if not page_confirmed:
-                    missing_frames += 1
-                    logger.warning(f'第 {missing_frames}/{MAIN_STORY_PAGE_FRAMES} 帧未读到右下角章节角标。')
-                    if missing_frames >= MAIN_STORY_PAGE_FRAMES:
-                        mode_label = '普通/困难/剧情' if allow_story else '普通/困难'
-                        logger.error(f'当前不在{mode_label}主线野外画面，请进入主线地图后重试。')
-                        raise RequestHumanTakeover
-                stable = 0
-                previous = None
+                # 一段连续读不到只告警一次：同一个遮挡逐帧刷同一行没有信息量，恢复后会重新告警。
+                if not missing_logged:
+                    logger.warning('本帧未读到右下角章节号与难度，连续一致计数清零后继续识别。')
+                    missing_logged = True
             else:
-                page_confirmed = True
+                missing_logged = False
                 if identity != previous:
                     logger.info(f'读到 {identity[1].upper()} 第 {identity[0]} 章，等待连续三帧一致。')
-                    stable = 1
-                else:
-                    stable += 1
-                previous = identity
-                if stable >= 3:
-                    logger.info(f'已确认当前主线章节：{identity[1].upper()} 第 {identity[0]} 章')
-                    return self._observe_confirmed_chapter(identity, image, captured_at)
-            self.device.sleep(MAIN_STORY_PAGE_INTERVAL)
+            stable = stable + 1 if identity is not None and identity == previous else int(identity is not None)
+            previous = identity
+            if stable >= 3:
+                self.current_chapter, self.current_difficulty = identity
+                logger.info(f'当前主线章节：{identity[1].upper()} 第 {identity[0]} 章')
+                if not localize:
+                    self.last_snapshot = None
+                    return self.current_chapter
+                snapshot = self.observer.observe(image, identity, captured_at)
+                self.last_snapshot = snapshot
+                publish_preview_frame(self.device.image, interval=0, source=self.campaign_source(snapshot))
+                return self.current_chapter
+            if timeout.reached():
+                last = f'{previous[1].upper()} 第 {previous[0]} 章' if previous is not None else '未读到'
+                logger.error(f'无法确认主线章节及难度（最后一帧：{last}，连续一致 {stable}/3 帧），'
+                             f'请确保主线地图右下角章节号和难度标识可见。')
+                raise RequestHumanTakeover
+            self.device.sleep(0.5)
 
-    def run(self, purpose=None):
-        """3D 自动主线与收集品任务主循环。"""
-        cmd = str(getattr(getattr(self.config, 'task', None), 'command', '') or '')
-        if purpose is None:
-            purpose = 'collectible' if cmd in ('AutoMainCollectible', 'auto_main_collectible') else 'story'
-        if purpose == 'story' and getattr(self.config, 'CampaignSettings_Mode', 'story') == 'cleanup':
-            purpose = 'cleanup'
-        auto_ex = bool(getattr(self.config, 'CampaignSettings_AutoEx', True))
-        self.clear_side_stages = purpose in ('story', 'cleanup') and auto_ex
-        mode_labels = {'story': '自动主线剧情', 'collectible': '自动主线收集品', 'cleanup': '自动主线补漏'}
-        logger.hr(cmd or purpose, level=1)
-        logger.info(f'推图模式：{mode_labels[purpose]}（command={cmd}）')
+    def ensure_chart(self, chapter):
+        """按章节建一次静态层与目标选择器，换章才重建；构建失败只告警并返回 None。
+
+        静态层与目标选择器共用同一份道路、分区和标注，所以一起建、一起作废。
+        """
+        if self.target_finder_chapter != chapter:
+            self.target_finder_chapter, self.chart, self.target_finder = chapter, None, None
+            from module.campaign.navigation.targets import TargetFinder
+            try:
+                package, _ = chapter_map(chapter)
+                self.chart = StaticMap(package, self.observer.matcher)
+                self.target_finder = TargetFinder(self.chart)
+            except (OSError, ValueError, KeyError) as exc:
+                logger.warning(f'第 {chapter} 章地图无法用于目标规划：{exc}')
+        return self.chart
+
+    def find_next_target(self, snapshot):
+        """选择下一个目标：可连通道路上最近的普通敌人，没有敌人时是附近的地面机关或电梯。
+
+        snapshot 来自 observer.observe，要求定位已被接受；模型不支持或定位不可用时返回 None。
+        """
+        chapter = snapshot.get('chapter')
+        if (chapter is None or snapshot.get('localization') != 'accepted' or snapshot.get('squad') is None
+                or self.observer.matcher is None or chapter != self.observer.chapter):
+            return None
+        self.ensure_chart(chapter)
+        if self.target_finder is None:
+            return None
+        return self.target_finder.find(snapshot)
+
+    def log_snapshot_summary(self, snapshot):
+        """把章节确认那一帧的观测写进日志，措辞与逐轮观测共用 describe_snapshot。
+
+        snapshot 为 None 表示连一帧观测都没拿到（展开小地图失败等），此时只告警一行。
+        """
+        if snapshot is None:
+            logger.warning('本次任务没有拿到章节观测，后续推图没有可用的画面信息。')
+            return
+        from module.campaign.session import describe_snapshot
+        logger.info(f'章节确认时的观测：{describe_snapshot(snapshot)}')
+        offscreen = snapshot['offscreen']
+        if offscreen is not None:
+            logger.info(f"小队已离开画面：画面边缘标记中心 {offscreen['center']}，朝向 {offscreen['direction']}°")
+
+    def plan_tick(self, snapshot, advance=True):
+        """一轮决策：把观测并进运行状态，按光幕刷新可行路网，选出下一个目标并打一行日志。
+
+        不发送任何输入。返回目标描述或 None（章节地图底图不可用）。
+        可行路网必须在选目标之前刷新：光幕集合变了还用上一轮的切开图，可达性判的就是过期事实。
+        advance 为假用于同一轮内的补视野、复核帧与重新决策，不推进冷却计数（见 RunState.update）。
+        决策行带上本轮耗时：候选的行走距离要各自重算距离场，是这一步的主要开销，几次决策的耗时能直接对比。
+        """
+        from module.campaign.goals import choose_goal, describe
+        from module.campaign.navigation.routing import CutRoads
+        from module.campaign.run_state import describe_changes
         watch = Stopwatch()
-        ensure_runtime(self.config.stop_event)
+        changes = self.state.update(snapshot, advance=advance)
+        chart = self.ensure_chart(self.current_chapter)
+        if chart is None or chart.road is None:
+            logger.warning('本章地图底图不可用，这一轮不做决策。')
+            return None
+        if self.cut is None or self.cut.chart is not chart:
+            self.cut = CutRoads(chart)
+        if self.cut.update(self.state.blocking()):
+            logger.info(f'有 {len(self.cut.blocks)} 处光幕挡路，可行路网已按它重算。')
+        goal = choose_goal(self.state, chart, snapshot, self.cut,
+                           purpose='collectible' if self.config.task.command == 'auto_main_collectible' else 'story')
+        self.last_goal = goal
+        if self.state.route_goal is not None:
+            destination = self.state.route_goal
+            logger.info(f"路程目标：{describe(destination)}")
+        logger.info(f'第 {self.state.tick} 轮决策（耗时 {watch}）：{describe(goal)}')
+        detail = describe_changes(changes)
+        if detail:
+            logger.info(f'本帧变化：{detail}')
+        # 每轮都推一次：远处敌人常只在补视野的展开帧里出现，等到移动反馈再推，界面就会漏掉这一轮的记忆与目标。
+        publish_preview_frame(self.device.image, interval=0, source=self.campaign_source(snapshot))
+        return goal
+
+    def campaign_source(self, snapshot):
+        """为预览快照附加章节设施标注、运行记忆与当前目标，不修改原始观测。
+
+        设施只取已校验的静态地图点与传送关系，不混入场景检测或推断触发状态。章节、底图摘要及
+        尺寸必须与快照一致；不可用时 annotations 为 None，已加载但没有设施时返回空列表。
+        准备阶段即使尚无运行记忆也可展示标注。浅拷贝避免展示数据被重新当成本帧观测读回。
+        """
+        if snapshot is None:
+            return {'campaign': None}
+        source = dict(snapshot, annotations=None)
+        info = snapshot.get('map')
+        if info and snapshot['chapter'] == self.observer.chapter:
+            chart = self.observer.static_map()
+            if (chart is not None and chart.chapter == snapshot['chapter']
+                    and chart.image_sha256 == info['image_sha256'] and list(chart.size) == list(info['size'])):
+                source['annotations'] = dict(points=chart.targets('ground_mechanism', 'ground_elevator'),
+                                             transfers=chart.transfers)
+        if self.state is None:
+            return {'campaign': source}
+        memory = self.state.memory()
+        if memory.get('route_goal'):
+            destination = memory['route_goal']
+            destination['reason_text'] = label(GOAL_REASONS, destination.get('reason'))
+        goal = self.last_goal
+        if goal and goal.get('kind') != 'none' and goal.get('position') is not None:
+            memory['goal'] = dict(kind=goal['kind'], id=goal['id'],
+                                  reason_text=label(GOAL_REASONS, goal.get('reason')),
+                                  position=[round(float(value), 1) for value in goal['position']])
+        return {'campaign': dict(source, memory=memory)}
+
+    def run(self):
+        """主线任务入口：准备地图资源与客户区，确认停在主线剧情界面，再确认章节与小队位置。
+
+        客户区准备（分辨率、窗口位置、自动 HDR、鼠标通道）由 prepare_client 负责，
+        必须在章节识别之前完成。
+        客户区就绪后先用右下角章节角标确认停在主线剧情界面：不在就直接要求人工接管，
+        既避免耗完章节识别的 30 秒超时，也避免在别的页面上点小地图控件、拖动视图。
+        章节确认后立刻确认小队底图位置：这一步会按需展开大地图并在面板内平移重试，
+        退出时恢复紧凑小地图，供后续推图直接使用。
+        确认位置后接入有限推图闭环：逐拍补视野、选目标、移动与回写；遇到战斗准备弹窗就把这次战斗
+        接管到底（可选快速战斗、结算与回到野外），回到野外后继续下一拍，而不是结束任务。
+        """
+        logger.hr(self.config.task.command, level=1)
+        watch = Stopwatch()
+        if getattr(self, 'story_first', False):
+            from module.campaign.visible_story import run_visible_story
+            from module.campaign.session import InputBudgetExceeded
+            from module.campaign.execution import BattleFailed
+            from module.campaign.window import WindowChanged
+            try:
+                result = run_visible_story(self)
+            except (WindowChanged, InputBudgetExceeded, OSError, ValueError, RuntimeError, cv2.error) as exc:
+                self.last_result = {'state': 'needs_review',
+                                    'reason': 'battle_defeat' if isinstance(exc, BattleFailed)
+                                    else getattr(exc, 'reason', 'story_execution_error'), 'message': str(exc)}
+                raise RequestHumanTakeover(str(exc)) from exc
+            self.last_result = result
+            if result['state'] == 'needs_review':
+                raise RequestHumanTakeover(result.get('message', '主线目标需要复核'))
+            return self.current_chapter
+        # 以下标注地图 + 小队底图定位 + A* 规划 + 执行器主循环只服务工具菜单的 AutoMainStory／AutoMainCollectible；
+        # AutoPush 只走上面的可见目标流程（2026-10-25 实机调用追踪确认），地图规划模块在这里才导入。
+        from module.campaign.navigation.routing import CutRoads
+        from module.campaign.run_state import RunState
         self.ensure_resources()
         self.prepare_client()
+        self.check_main_story_page()
+        chapter = self.detect_current_chapter()
+        snapshot = self.confirm_squad_location(self.last_snapshot)
+        self.log_snapshot_summary(snapshot)
+        if snapshot is None or snapshot.get('localization') != 'accepted' or snapshot.get('squad') is None:
+            logger.error('主线没有可信小队起点，停止并交人工定位。')
+            raise RequestHumanTakeover('主线小队地图定位失败')
+        chart = self.ensure_chart(chapter)
+        if chart is None or not chart.supported or chart.road is None:
+            logger.error('本章地图底图不可用，不能规划移动。')
+            raise RequestHumanTakeover
+        logger.info(f'准备阶段结束（地图资源、游戏窗口、章节与小队定位）耗时 {watch}，'
+                    f'进入推图闭环：地图 {chart.size}，小队起点 {points_text(snapshot["squad"])}')
+        from module.campaign.execution import BattleFailed, CampaignExecutor
+        from module.campaign.session import CampaignSession, InputBudgetExceeded
+        from module.campaign.window import WindowChanged
 
-        allow_story = purpose == 'story'
-        page_session = CampaignSceneSession(self)
-        self.scene_controller = CampaignSceneController(page_session, allow_story=allow_story)
-        collectible_store = (
-            CollectibleStore(getattr(self.config, 'config_name', 'default'))
-            if purpose == 'collectible'
-            else None
-        )
-        visited_collectible_chapters = set()
-        visited_cleanup_chapters = set()
-        cleanup_select = purpose == 'cleanup'
-        states_by_key = {}
-        cleanup_progress = {}
-        cleanup_cards = {}
-        cleanup_next_chapter = None
-        home_restarts = 0
-
+        self.state = RunState(chapter, self.current_difficulty, chart.size)
+        self.cut = CutRoads(chart)
+        self.cut.update([])
+        session = CampaignSession(self)
+        executor = CampaignExecutor(self, session,
+                                    purpose='collectible' if self.config.task.command == 'auto_main_collectible' else 'story')
         try:
-            page_session.start()
-            while True:
-                session = None
-                state = None
-                try:
-                    confirmed_identity = self.scene_controller.ensure_field()
-                    if cleanup_select:
-                        next_ch = scan_and_enter_next_cleanup_chapter(
-                            self,
-                            page_session,
-                            confirmed_identity[1],
-                            visited_cleanup_chapters,
-                            progress_out=cleanup_progress,
-                            cards_cache=cleanup_cards,
-                            start_chapter=cleanup_next_chapter,
-                        )
-                        cleanup_next_chapter = None
-                        cleanup_select = False
-                        if next_ch is None:
-                            logger.info(f'自动主线补漏结束，累计耗时 {watch}。')
-                            return
-                        if next_ch != confirmed_identity[0]:
-                            self.scene_controller.difficulty_target = (next_ch, confirmed_identity[1])
-                            self.observer.reset_tracking()
-                            self.scene_controller.activate()
-                            continue
-                    confirmed_image = getattr(self.scene_controller, 'last_field_bgr', None)
-                    chapter = self.detect_current_chapter(
-                        confirmed_identity=confirmed_identity,
-                        confirmed_image=confirmed_image,
-                        allow_story=allow_story,
-                    )
-                    identity = (chapter, self.current_difficulty)
-                    self.scene_controller.bind_field(identity)
-
-                    world = load_chapter_world(chapter, self.current_difficulty)
-                    state_key = (chapter, self.current_difficulty, world.digest)
-                    state = states_by_key.get(state_key)
-                    if state is None:
-                        state = WorldState(world, purpose=purpose, clear_side_stages=self.clear_side_stages)
-                        if purpose == 'collectible' and collectible_store is not None:
-                            state.hydrate_collectibles(
-                                collectible_store.get_chapter_items(self.current_difficulty, chapter),
-                                retry_likely=False,
-                            )
-                        states_by_key[state_key] = state
-                    if purpose == 'cleanup':
-                        state.set_cleanup_progress(cleanup_progress)
-
-                    if purpose == 'collectible' and collectible_store is not None:
-                        cur_bgr = cv2.cvtColor(self.device.image, cv2.COLOR_RGB2BGR)
-                        prog = read_minimap_relic_progress(
-                            cur_bgr,
-                            self.chapter_ocr,
-                            expected_total=len(world.items) if world.items else None,
-                        )
-                        if prog is not None:
-                            state.record_collectible_progress(prog[0], prog[1])
-                            collectible_store.record_chapter_progress(
-                                self.current_difficulty,
-                                chapter,
-                                prog[0],
-                                prog[1],
-                                unlocked=True,
-                                source='minimap',
-                                auto_confirm_full=True,
-                            )
-                            logger.info(
-                                f'第 {chapter} 章（{self.current_difficulty.upper()}）小地图收集进度：'
-                                f'{prog[0]}/{prog[1]}。'
-                            )
-                        if state.is_collectible_chapter_satisfied() or not world.items:
-                            logger.info(
-                                f'第 {chapter} 章（{self.current_difficulty.upper()}）收集品已满或无可收集项，'
-                                f'准备切换下一章节。'
-                            )
-                            visited_collectible_chapters.add(chapter)
-                            next_ch = scan_and_enter_next_chapter(
-                                self,
-                                page_session,
-                                collectible_store,
-                                self.current_difficulty,
-                                visited_collectible_chapters,
-                                current_chapter=chapter,
-                                allow_direct_unscanned=False,
-                            )
-                            if next_ch is None:
-                                logger.info(f'自动主线收集品跨章扫描结束，累计耗时 {watch}。')
-                                return
-                            self.scene_controller.difficulty_target = (next_ch, self.current_difficulty)
-                            self.observer.reset_tracking()
-                            self.scene_controller.activate()
-                            continue
-
-                        cleared_ok, cleared_reason = verify_chapter_cleared_for_collectibles(
-                            self,
-                            page_session,
-                            collectible_store,
-                            self.current_difficulty,
-                            chapter,
-                        )
-                        if not cleared_ok:
-                            logger.info(
-                                f'第 {chapter} 章（{self.current_difficulty.upper()}）停止收集：'
-                                f'{cleared_reason}，累计耗时 {watch}。'
-                            )
-                            return
-
-                    session = CampaignSession(
-                        self,
-                        world,
-                        state,
-                        purpose=purpose,
-                        collectible_store=collectible_store,
-                    )
-                    session.start()
-                    result = session.execute_chapter(initial_obs=self.last_observation)
-                    logger.info(f'第 {chapter} 章（{self.current_difficulty.upper()}）执行结束：{result}，累计耗时 {watch}。')
-                    if purpose == 'collectible':
-                        # 章节结束后复核一次小地图进度并落盘，若仍未满且仅剩历史 likely_collected 则自动补跑一轮复核
-                        end_bgr = session.capture_field()
-                        end_prog = read_minimap_relic_progress(
-                            end_bgr,
-                            self.chapter_ocr,
-                            expected_total=len(world.items) if world.items else None,
-                        )
-                        if end_prog is not None:
-                            state.record_collectible_progress(end_prog[0], end_prog[1])
-                        state.reconcile_likely_collectibles()
-                        session.sync_collectible_store()
-                        if (
-                            result == 'done'
-                            and not state.is_collectible_chapter_satisfied()
-                            and chapter not in visited_collectible_chapters
-                            and state.allow_blocked_collectible_replan() > 0
-                        ):
-                            logger.info(f'第 {chapter} 章仍有暂时受阻点位，重新定位后再规划一次。')
-                            self.observer.reset_tracking()
-                            self.last_observation = None
-                            continue
-                        if (
-                            result == 'done'
-                            and not state.is_collectible_chapter_satisfied()
-                            and state.reopen_likely_collectibles() > 0
-                            and chapter not in visited_collectible_chapters
-                        ):
-                            logger.info(f'第 {chapter} 章仍有缺口，对历史“可能已收集”点位执行一轮补漏复核。')
-                            visited_collectible_chapters.add(chapter)
-                            continue
-                        visited_collectible_chapters.add(chapter)
-                        next_ch = scan_and_enter_next_chapter(
-                            self,
-                            page_session,
-                            collectible_store,
-                            self.current_difficulty,
-                            visited_collectible_chapters,
-                            current_chapter=chapter,
-                        )
-                        if next_ch is None:
-                            logger.info(f'自动主线收集品全部可扫描章节已处理完毕，累计耗时 {watch}。')
-                            return
-                        self.scene_controller.difficulty_target = (next_ch, self.current_difficulty)
-                        self.observer.reset_tracking()
-                        self.scene_controller.activate()
-                        continue
-
-                    if result == 'done':
-                        remaining_alive = state.alive_combat_stages()
-                        if remaining_alive:
-                            raise RuntimeError(
-                                f'第 {chapter} 章仍有 {len(remaining_alive)} 个存活目标无法到达或机关失败耗尽，终止空转循环'
-                            )
-                        if purpose == 'cleanup':
-                            visited_cleanup_chapters.add(chapter)
-                            cleanup_next_chapter = chapter + 1
-                            cleanup_select = True
-                            logger.info(f'第 {chapter} 章补漏处理结束，从缓存选择下一补漏章节。')
-                        # 普通/困难/剧情主线清空后交由场景控制器检查 MISSION CLEAR / 换章
-                        self.scene_controller.activate()
-                        continue
-                    raise RuntimeError(f'第 {chapter} 章 推图导航终止：{result}')
-                except SceneRequired:
-                    logger.info('画面离开野外，交回场景控制器处理剧情、换章或弹窗。')
-                    if state is not None:
-                        state.collectible_blocked_retried = False
-                    self.observer.reset_tracking()
-                    continue
-                except BattleFailed as exc:
-                    logger.error(str(exc))
-                    raise RequestHumanTakeover from exc
-                except (TaskEnd, RequestHumanTakeover, WindowChanged):
-                    raise
-                except Exception as exc:
-                    if home_restarts >= CAMPAIGN_HOME_RESTART_LIMIT:
-                        logger.error(f'自动主线异常且已用尽重启次数：{exc}')
-                        raise RequestHumanTakeover from exc
-                    home_restarts += 1
-                    logger.warning(f'自动主线异常（{exc}），返回主页重新进入（第 {home_restarts} 次）。')
-                    states_by_key.clear()
-                    self.observer.reset_tracking()
-                    self.scene_controller.return_home(str(exc))
-                finally:
-                    if session is not None:
-                        session.close()
-        finally:
-            page_session.close()
+            result = executor.run(snapshot)
+        except (WindowChanged, InputBudgetExceeded, OSError, ValueError, RuntimeError, cv2.error) as exc:
+            self.last_result = {'state': 'needs_review',
+                                'reason': 'battle_defeat' if isinstance(exc, BattleFailed)
+                                else getattr(exc, 'reason', 'execution_error')}
+            logger.error(f'主线执行停止：{exc}（任务总耗时 {watch}）')
+            raise RequestHumanTakeover from exc
+        self.last_result = result
+        logger.info(f'主线执行结束：{self.current_difficulty.upper()} 第 {chapter} 章；{result}；'
+                    f'任务总耗时 {watch}')
+        logger.info(f'运行状态：{self.state.summary_text()}')
+        if result['state'] == 'needs_review':
+            raise RequestHumanTakeover
+        return chapter

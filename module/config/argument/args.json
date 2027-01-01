@@ -506,7 +506,7 @@
           true,
           false
         ],
-        "display": "disabled"
+        "display": "show"
       },
       "NextRun": {
         "type": "datetime",
@@ -1136,7 +1136,15 @@
       }
     },
     "Conversation": {
+      "OnlyFavourite": {
+        "type": "checkbox",
+        "value": false
+      },
       "OnlyLogsNotMax": {
+        "type": "checkbox",
+        "value": false
+      },
+      "ForceConsultation": {
         "type": "checkbox",
         "value": false
       }
@@ -1222,23 +1230,7 @@
         "option": [
           "GRATIS",
           "CORE_DUST_CASE",
-          "CORE_DUST",
-          "BATTLE_DATA_SET_CASE",
-          "BATTLE_DATA_SET",
           "ORNAMENT"
-        ]
-      },
-      "gemPriority": {
-        "type": "priority",
-        "value": "",
-        "option": [
-          "CREDIT",
-          "CORE_DUST",
-          "CORE_DUST_CASE",
-          "CREDIT_CASE",
-          "BATTLE_DATA_SET_CASE",
-          "MID_QUALITY_MOLD",
-          "HIGH_QUALITY_TICKET"
         ]
       }
     },
@@ -1438,6 +1430,146 @@
       "Cadence": {
         "type": "select",
         "value": "weekly",
+        "option": [
+          "daily",
+          "weekly",
+          "monthly"
+        ],
+        "display": "hide_keep"
+      },
+      "ServerUpdate": {
+        "type": "input",
+        "value": "04:00",
+        "display": "hide_keep",
+        "validate": "^([01]\\d|2[0-3]):[0-5]\\d(\\s*,\\s*([01]\\d|2[0-3]):[0-5]\\d)*$"
+      },
+      "WeeklyDay": {
+        "type": "input",
+        "value": "2",
+        "display": "hide_keep",
+        "validate": "^[1-7](\\s*,\\s*[1-7])*$"
+      },
+      "WeeklyTime": {
+        "type": "input",
+        "value": "04:00",
+        "display": "hide_keep",
+        "validate": "^([01]\\d|2[0-3]):[0-5]\\d$"
+      },
+      "MonthlyDay": {
+        "type": "input",
+        "value": "1",
+        "display": "hide_keep",
+        "validate": "^([1-9]|1\\d|2[0-8])$"
+      },
+      "MonthlyTime": {
+        "type": "input",
+        "value": "04:00",
+        "display": "hide_keep",
+        "validate": "^([01]\\d|2[0-3]):[0-5]\\d$"
+      }
+    },
+    "Storage": {
+      "Storage": {
+        "type": "storage",
+        "value": {},
+        "valuetype": "ignore",
+        "display": "disabled"
+      }
+    }
+  },
+  "Messenger": {
+    "Scheduler": {
+      "Enable": {
+        "type": "checkbox",
+        "value": false,
+        "option": [
+          true,
+          false
+        ]
+      },
+      "NextRun": {
+        "type": "datetime",
+        "value": "1989-12-27 00:00:00",
+        "validate": "datetime"
+      },
+      "Command": {
+        "type": "input",
+        "value": "Messenger",
+        "display": "hide"
+      },
+      "Cadence": {
+        "type": "select",
+        "value": "daily",
+        "option": [
+          "daily",
+          "weekly",
+          "monthly"
+        ],
+        "display": "hide_keep"
+      },
+      "ServerUpdate": {
+        "type": "input",
+        "value": "04:00",
+        "display": "hide_keep",
+        "validate": "^([01]\\d|2[0-3]):[0-5]\\d(\\s*,\\s*([01]\\d|2[0-3]):[0-5]\\d)*$"
+      },
+      "WeeklyDay": {
+        "type": "input",
+        "value": "2",
+        "display": "hide_keep",
+        "validate": "^[1-7](\\s*,\\s*[1-7])*$"
+      },
+      "WeeklyTime": {
+        "type": "input",
+        "value": "04:00",
+        "display": "hide_keep",
+        "validate": "^([01]\\d|2[0-3]):[0-5]\\d$"
+      },
+      "MonthlyDay": {
+        "type": "input",
+        "value": "1",
+        "display": "hide_keep",
+        "validate": "^([1-9]|1\\d|2[0-8])$"
+      },
+      "MonthlyTime": {
+        "type": "input",
+        "value": "04:00",
+        "display": "hide_keep",
+        "validate": "^([01]\\d|2[0-3]):[0-5]\\d$"
+      }
+    },
+    "Storage": {
+      "Storage": {
+        "type": "storage",
+        "value": {},
+        "valuetype": "ignore",
+        "display": "disabled"
+      }
+    }
+  },
+  "SideQuest": {
+    "Scheduler": {
+      "Enable": {
+        "type": "checkbox",
+        "value": false,
+        "option": [
+          true,
+          false
+        ]
+      },
+      "NextRun": {
+        "type": "datetime",
+        "value": "1989-12-27 00:00:00",
+        "validate": "datetime"
+      },
+      "Command": {
+        "type": "input",
+        "value": "SideQuest",
+        "display": "hide"
+      },
+      "Cadence": {
+        "type": "select",
+        "value": "daily",
         "option": [
           "daily",
           "weekly",
@@ -2217,7 +2349,8 @@
           "Indivilia",
           "Harvester",
           "MirrorContainer",
-          "Ultra"
+          "Ultra",
+          "Special"
         ]
       },
       "AchieveLevel": {
@@ -4106,21 +4239,175 @@
       }
     }
   },
-  "AutoMainStory": {
-    "CampaignSettings": {
-      "Mode": {
-        "type": "select",
-        "value": "story",
+  "AutoPush": {
+    "Scheduler": {
+      "Enable": {
+        "type": "checkbox",
+        "value": false,
         "option": [
-          "story",
-          "cleanup"
+          true,
+          false
         ]
       },
-      "AutoEx": {
-        "type": "checkbox",
-        "value": true
+      "NextRun": {
+        "type": "datetime",
+        "value": "1989-12-27 00:00:00",
+        "validate": "datetime"
+      },
+      "Command": {
+        "type": "input",
+        "value": "AutoPush",
+        "display": "hide"
+      },
+      "Cadence": {
+        "type": "select",
+        "value": "daily",
+        "option": [
+          "daily",
+          "weekly",
+          "monthly"
+        ],
+        "display": "hide_keep"
+      },
+      "ServerUpdate": {
+        "type": "input",
+        "value": "04:00",
+        "display": "hide_keep",
+        "validate": "^([01]\\d|2[0-3]):[0-5]\\d(\\s*,\\s*([01]\\d|2[0-3]):[0-5]\\d)*$"
+      },
+      "WeeklyDay": {
+        "type": "input",
+        "value": "2",
+        "display": "hide_keep",
+        "validate": "^[1-7](\\s*,\\s*[1-7])*$"
+      },
+      "WeeklyTime": {
+        "type": "input",
+        "value": "04:00",
+        "display": "hide_keep",
+        "validate": "^([01]\\d|2[0-3]):[0-5]\\d$"
+      },
+      "MonthlyDay": {
+        "type": "input",
+        "value": "1",
+        "display": "hide_keep",
+        "validate": "^([1-9]|1\\d|2[0-8])$"
+      },
+      "MonthlyTime": {
+        "type": "input",
+        "value": "04:00",
+        "display": "hide_keep",
+        "validate": "^([01]\\d|2[0-3]):[0-5]\\d$"
+      }
+    },
+    "CampaignMap": {
+      "MapType": {
+        "type": "select",
+        "value": "main",
+        "option": [
+          "main"
+        ]
+      },
+      "RunMode": {
+        "type": "select",
+        "value": "single",
+        "option": [
+          "single",
+          "continuous"
+        ]
+      },
+      "Difficulty": {
+        "type": "select",
+        "value": "normal",
+        "option": [
+          "normal",
+          "hard"
+        ]
+      },
+      "Chapter": {
+        "type": "select",
+        "value": "current",
+        "option": [
+          "current",
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          45,
+          46,
+          47,
+          48,
+          49,
+          50
+        ]
+      }
+    },
+    "Storage": {
+      "Storage": {
+        "type": "storage",
+        "value": {},
+        "valuetype": "ignore",
+        "display": "disabled"
+      }
+    }
+  },
+  "AutoMainStory": {
+    "CampaignSettings": {
+      "ResourceRepository": {
+        "type": "input",
+        "value": "https://github.com/megumiss/NIKKEAutoScriptResource",
+        "widget": "combobox",
+        "suggestions": [
+          "https://git.megumiss.top/megumiss/NIKKEAutoScriptResource",
+          "https://gitee.com/megumiss/NIKKEAutoScriptResource",
+          "https://github.com/megumiss/NIKKEAutoScriptResource"
+        ]
       },
       "DebugMode": {
+        "type": "checkbox",
+        "value": false
+      },
+      "MissedEnemyScan": {
         "type": "checkbox",
         "value": false
       }
@@ -4135,8 +4422,22 @@
     }
   },
   "AutoMainCollectible": {
-    "CampaignCollectibleSettings": {
+    "CampaignSettings": {
+      "ResourceRepository": {
+        "type": "input",
+        "value": "https://github.com/megumiss/NIKKEAutoScriptResource",
+        "widget": "combobox",
+        "suggestions": [
+          "https://git.megumiss.top/megumiss/NIKKEAutoScriptResource",
+          "https://gitee.com/megumiss/NIKKEAutoScriptResource",
+          "https://github.com/megumiss/NIKKEAutoScriptResource"
+        ]
+      },
       "DebugMode": {
+        "type": "checkbox",
+        "value": false
+      },
+      "MissedEnemyScan": {
         "type": "checkbox",
         "value": false
       }

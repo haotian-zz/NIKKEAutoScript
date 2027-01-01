@@ -1,4 +1,5 @@
 from module.base.timer import Timer
+from module.base.watchdog import WaitGuard
 from module.exception import GameStart, GameStuckError, GameTooManyClickError, RequestHumanTakeover
 from module.handler.assets import *
 from module.logger import logger
@@ -14,12 +15,14 @@ class LoginHandler(UI):
             out: page_main
         """
         logger.hr('App login')
+        guard = WaitGuard(self.device, '游戏启动登录', timeout=300, warn_after=30)
 
         self._login_reward_confirm_timer = None
         confirm_timer = Timer(5, count=6).start()
         click_timer = Timer(0.3)
         orientation_timer = Timer(10)
         login_success = False
+        download_guard = None
 
         while 1:
             # 检查设备方向
@@ -31,6 +34,7 @@ class LoginHandler(UI):
                 self.device.screenshot()
             except GameStart:
                 continue
+            guard.check()
 
             # 当 MAIN_CHECK 累计出现6次，并且保持在5秒以上
             if self.appear(MAIN_CHECK, offset=(30, 30)) and self.appear(MAIN_CHECK, threshold=20):
@@ -68,7 +72,13 @@ class LoginHandler(UI):
                 continue
 
             # 下载中
+            # 实录 2026-10-29：版本更新要下 4.4GB 资源，下载画面不算进展，300 秒一到就杀游戏重开，
+            # 连续 3 次后要人工接管。下载画面还在就算登录有进展，下载本身最多等 60 分钟。
             if click_timer.reached() and self.handle_downloading():
+                guard.progress()
+                if download_guard is None:
+                    download_guard = WaitGuard(self.device, '游戏资源下载', timeout=3600, warn_after=600)
+                download_guard.check()
                 click_timer.reset()
                 continue
 
@@ -107,8 +117,13 @@ class LoginHandler(UI):
                 click_timer.reset()
                 continue
 
-            # 伏特骰子
+            # 伏特骰子（上游）
             if click_timer.reached() and self.handle_volt_dice_just_reward():
+                click_timer.reset()
+                continue
+
+            # VOLT TRIP 小游戏（fork，11-02 实机素材）
+            if click_timer.reached() and self.handle_volt_trip():
                 click_timer.reset()
                 continue
 
@@ -140,6 +155,7 @@ class LoginHandler(UI):
             self.device.click_record_clear()
             try:
                 self._handle_app_login()
+                self.device.login_required = False
                 return True
             except (GameTooManyClickError, GameStuckError) as e:
                 logger.warning(e)

@@ -257,7 +257,9 @@
       "MonthlyTime": "04:00"
     },
     "Conversation": {
-      "OnlyLogsNotMax": false
+      "OnlyFavourite": false,
+      "OnlyLogsNotMax": false,
+      "ForceConsultation": false
     },
     "Storage": {
       "Storage": {}
@@ -277,8 +279,7 @@
     },
     "GeneralShop": {
       "enable": true,
-      "priority": "GRATIS > CORE_DUST_CASE > ORNAMENT",
-      "gemPriority": null
+      "priority": "GRATIS > CORE_DUST_CASE > ORNAMENT"
     },
     "BodyLabelShop": {
       "enable": false,
@@ -321,6 +322,38 @@
       "NextRun": "1989-12-27 00:00:00",
       "Command": "EpisodeViewing",
       "Cadence": "weekly",
+      "ServerUpdate": "04:00",
+      "WeeklyDay": 2,
+      "WeeklyTime": "04:00",
+      "MonthlyDay": 1,
+      "MonthlyTime": "04:00"
+    },
+    "Storage": {
+      "Storage": {}
+    }
+  },
+  "Messenger": {
+    "Scheduler": {
+      "Enable": false,
+      "NextRun": "1989-12-27 00:00:00",
+      "Command": "Messenger",
+      "Cadence": "daily",
+      "ServerUpdate": "04:00",
+      "WeeklyDay": 2,
+      "WeeklyTime": "04:00",
+      "MonthlyDay": 1,
+      "MonthlyTime": "04:00"
+    },
+    "Storage": {
+      "Storage": {}
+    }
+  },
+  "SideQuest": {
+    "Scheduler": {
+      "Enable": false,
+      "NextRun": "1989-12-27 00:00:00",
+      "Command": "SideQuest",
+      "Cadence": "daily",
       "ServerUpdate": "04:00",
       "WeeklyDay": 2,
       "WeeklyTime": "04:00",
@@ -934,19 +967,42 @@
       "Storage": {}
     }
   },
+  "AutoPush": {
+    "Scheduler": {
+      "Enable": false,
+      "NextRun": "1989-12-27 00:00:00",
+      "Command": "AutoPush",
+      "Cadence": "daily",
+      "ServerUpdate": "04:00",
+      "WeeklyDay": 2,
+      "WeeklyTime": "04:00",
+      "MonthlyDay": 1,
+      "MonthlyTime": "04:00"
+    },
+    "CampaignMap": {
+      "MapType": "main",
+      "RunMode": "single",
+      "Chapter": "current"
+    },
+    "Storage": {
+      "Storage": {}
+    }
+  },
   "AutoMainStory": {
     "CampaignSettings": {
-      "Mode": "story",
-      "AutoEx": true,
-      "DebugMode": false
+      "ResourceRepository": "https://github.com/megumiss/NIKKEAutoScriptResource",
+      "DebugMode": false,
+      "MissedEnemyScan": false
     },
     "Storage": {
       "Storage": {}
     }
   },
   "AutoMainCollectible": {
-    "CampaignCollectibleSettings": {
-      "DebugMode": false
+    "CampaignSettings": {
+      "ResourceRepository": "https://github.com/megumiss/NIKKEAutoScriptResource",
+      "DebugMode": false,
+      "MissedEnemyScan": false
     },
     "Storage": {
       "Storage": {}

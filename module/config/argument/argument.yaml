@@ -237,11 +237,7 @@ GeneralShop:
   priority:
     value: 'GRATIS > CORE_DUST_CASE > ORNAMENT'
     type: priority
-    option: [ GRATIS, CORE_DUST_CASE, CORE_DUST, BATTLE_DATA_SET_CASE, BATTLE_DATA_SET, ORNAMENT ]
-  gemPriority:
-    value: ''
-    type: priority
-    option: [ CREDIT, CORE_DUST, CORE_DUST_CASE, CREDIT_CASE, BATTLE_DATA_SET_CASE, MID_QUALITY_MOLD, HIGH_QUALITY_TICKET ]
+    option: [ GRATIS, CORE_DUST_CASE, ORNAMENT ]
 ArenaShop:
   enable: false
   AutoFillCodeManual: false
@@ -311,7 +307,9 @@ OpponentSelection:
     value: 'Min'
     option: [ 'Max','Middle','Min' ]
 Conversation:
+  OnlyFavourite: false
   OnlyLogsNotMax: false
+  ForceConsultation: false
 BlaAuth:
   UserAgent:
     value: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
@@ -425,7 +423,7 @@ CheerStrategy:
 Interception:
   Boss:
     value: 'Kraken'
-    option: [ 'Kraken', 'Indivilia', 'Harvester', 'MirrorContainer', 'Ultra' ]
+    option: [ 'Kraken', 'Indivilia', 'Harvester', 'MirrorContainer', 'Ultra', 'Special' ]
   AchieveLevel:
     value: 1
     option: [ 1, 2, 3, 4, 5, 6, 7, 8, 9 ]
@@ -485,13 +483,16 @@ Overclock:
     type: textarea
     mode: lines
 CampaignSettings:
-  Mode:
-    value: story
-    option: [ story, cleanup ]
-  AutoEx: true
+  ResourceRepository:
+    value: 'https://github.com/megumiss/NIKKEAutoScriptResource'
+    type: input
+    widget: combobox
+    suggestions:
+      - 'https://git.megumiss.top/megumiss/NIKKEAutoScriptResource'
+      - 'https://gitee.com/megumiss/NIKKEAutoScriptResource'
+      - 'https://github.com/megumiss/NIKKEAutoScriptResource'
   DebugMode: false
-CampaignCollectibleSettings:
-  DebugMode: false
+  MissedEnemyScan: false
 AutoTower:
   Enable:
     value: true
@@ -576,3 +577,24 @@ Account:
     value: ''
   Password:
     value: ''
+
+CampaignMap:
+  MapType:
+    value: main
+    option: [ main ]
+  RunMode:
+    value: single
+    option: [ single, continuous ]
+  Difficulty:
+    value: normal
+    option: [ normal, hard ]
+  Chapter:
+    value: current
+    option: [
+      current, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+      10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+      20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+      30, 31, 32, 33, 34, 35, 36, 37, 38, 39,
+      40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+      50,
+    ]

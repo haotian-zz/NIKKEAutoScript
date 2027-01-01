@@ -1,4 +1,5 @@
 from functools import cached_property
+from module.execution.context import report
 
 from module.base.timer import Timer
 from module.base.utils import point2str
@@ -44,12 +45,21 @@ class TribeTower(UI):
             self.device.screenshot()
         raise NoAvailableCompany
 
+    def renew_progress_guard(self):
+        # 实录 2026-10-24：五座塔各三次挑战合计超过 900 秒总时限，正常打塔途中被判卡死并重启游戏。
+        # 战斗结算、过关和换塔才算真实进展，重置总时限计时；真卡住时仍按原时限停止。
+        guard = getattr(self.device, '_execution_guard', None)
+        if guard is not None:
+            guard.progress()
+
     def _run(self):
         while len(self.available_company):
             self.device.stuck_record_clear()
+            self.renew_progress_guard()
             try:
                 self.ensure_into_tribe_tower()
             except NoOpportunityRemain:
+                report('success', '当前企业塔没有剩余挑战次数')
                 logger.warning('The current tribe tower has no remaining opportunities')
                 self.ensure_back()
                 self.available_company.remove(self.available_company[0])
@@ -151,6 +161,7 @@ class TribeTower(UI):
                         continue
 
                 if click_timer.reached() and self.appear_then_click(NEXT_STAGE, offset=(30, 30)):
+                    self.renew_progress_guard()
                     self.device.sleep(5)
                     confirm_timer.reset()
                     click_timer.reset()
@@ -161,6 +172,7 @@ class TribeTower(UI):
                     and not self.appear(NEXT_STAGE, offset=(30, 30))
                     and self.appear(END_CHECK, offset=30)
                 ):
+                    self.renew_progress_guard()
                     while 1:
                         self.device.screenshot()
                         if not self.appear(END_CHECK, offset=30):
@@ -193,9 +205,11 @@ class TribeTower(UI):
 
         except OperationFailed:
             if not self.config.Overcome_OnlyToCompleteDailyMission:
+                report('blocked', '企业塔当前层战斗未通过', '可调整队伍和练度后再试；尚未确定具体失败原因')
                 logger.warning('failed to overcome the current stage, will try the other tribe tower')
                 self.available_company.remove(self.available_company[0])
             else:
+                report('success', '已按配置完成企业塔入场任务')
                 self.available_company.clear()
             self.ensure_back()
             return

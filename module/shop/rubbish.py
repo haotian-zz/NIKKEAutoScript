@@ -1,8 +1,12 @@
 import re
 from functools import cached_property
 
+import cv2
+
+from module.execution.context import report
 from module.base.decorator import del_cached_property
 from module.base.timer import Timer
+from module.base.utils import exec_file
 from module.exception import GameStuckError
 from module.handler.assets import CONFIRM_A
 from module.logger import logger
@@ -16,15 +20,23 @@ from module.ui.page import page_shop
 
 class RubbishShop(ShopBase):
     @cached_property
+    def assets(self) -> dict:
+        return exec_file('./module/rubbish_shop/assets.py')
+
+    @cached_property
     def rubbish_shop_core_priority(self) -> SelectedGrids:
         """获取垃圾商店商品的优先级列表"""
         if self.config.RubbishShop_priority is None or not len(self.config.RubbishShop_priority.strip(' ')):
             priority = self.config.RUBBISH_SHOP_CORE_PRIORITY
         else:
             priority = self.config.RubbishShop_priority
-        priority = re.sub(r'\s+', '', priority).split('>')
+        priority = [name for name in re.sub(r'\s+', '', priority or '').split('>') if name]
         return SelectedGrids(
-            [Product(i, self.config.RUBBISH_SHOP_CORE_PRODUCT.get(i), self.assets.get(i)) for i in priority]
+            [
+                Product(i, self.config.RUBBISH_SHOP_CORE_PRODUCT[i], self.assets[i])
+                for i in priority
+                if i in self.config.RUBBISH_SHOP_CORE_PRODUCT and i in self.assets
+            ]
         )
 
     @cached_property
@@ -34,9 +46,13 @@ class RubbishShop(ShopBase):
             priority = self.config.RUBBISH_SHOP_BONE_PRIORITY
         else:
             priority = self.config.RubbishShop_bonePriority
-        priority = re.sub(r'\s+', '', priority).split('>')
+        priority = [name for name in re.sub(r'\s+', '', priority or '').split('>') if name]
         return SelectedGrids(
-            [Product(i, self.config.RUBBISH_SHOP_BONE_PRODUCT.get(i), self.assets.get(i)) for i in priority if i]
+            [
+                Product(i, self.config.RUBBISH_SHOP_BONE_PRODUCT[i], self.assets[i])
+                for i in priority
+                if i in self.config.RUBBISH_SHOP_BONE_PRODUCT and i in self.assets
+            ]
         )
 
     @cached_property
@@ -128,6 +144,7 @@ class RubbishShop(ShopBase):
             self.ensure_sroll_to_top(x1=(505, 700), x2=(505, 1000), count=3, delay=1)
             logger.info(f'[Purchase Start] {product.name}')
             swipe_count = 0
+            last_list = None
 
             while 1:
                 self.device.screenshot()
@@ -157,7 +174,13 @@ class RubbishShop(ShopBase):
                         click_timer.reset()
                         continue
 
-                if self.appear(END_LIST_CHECK, threshold=5):
+                # 结束当前商品的扫描，进入下一个商品
+                # 实录 2026-11-02：列表底部背景变成 (234, 236, 238)，和 END_LIST_CHECK 色差 8 超过阈值，
+                # 到底了也认不出，滚满 20 次报卡死，后面的商品都没买。滚一下列表纹丝不动也算到底。
+                list_image = self.device.image[610:1180, 110:710]
+                if self.appear(END_LIST_CHECK, threshold=5) or (
+                    last_list is not None and cv2.absdiff(list_image, last_list).mean() < 1
+                ):
                     logger.info(f'[Purchase done or not found] {product.name}')
                     pending_products = [
                         pending_product
@@ -166,6 +189,7 @@ class RubbishShop(ShopBase):
                     ]
                     logger.attr('PENDING PRODUCT LIST', [i.name for i in pending_products])
                     break
+                last_list = list_image
 
                 self.ensure_sroll((505, 1000), (505, 700), speed=5, count=1, delay=0.5, method='scroll')
                 swipe_count += 1
@@ -176,35 +200,35 @@ class RubbishShop(ShopBase):
         logger.info('[All Products Processed]')
 
     def run(self):
+        from module.execution.context import plan_steps, step
+
+        priorities = [
+            ('rubbish_shop_core_priority', '废铁核心兑换'),
+            ('rubbish_shop_bone_priority', '废铁骨头兑换'),
+        ]
+        plan_steps(priorities)
         self.ui_ensure(page_shop)
         self.ensure_into_shop(GOTO_RUBBISH_SHOP, RUBBISH_SHOP_CHECK)
 
-        # 商品列表
-        shop_priority_list = [
-            ('rubbish_shop_core_priority', RUBBISH_SHOP_CHECK),
-            ('rubbish_shop_bone_priority', RUBBISH_SHOP_CHECK),
-        ]
-
-        for priority_attr, check_btn in shop_priority_list:
+        def purchase(priority_attr):
             try:
                 priority = getattr(self, priority_attr)
-                # 检查货币是否足够
-                # if self.total_cost > self.currency:
-                #     logger.error(f'Not enough currency for {priority_attr}')
-                #     self.ensure_back(check_btn)
-                #     continue
+                if not len(priority):
+                    report('skipped', '未配置此类兑换商品')
+                    return
                 self.swipe_and_purchase(priority)
+                report('success', '已处理配置的兑换商品')
             except NotEnoughMoneyError:
-                logger.error(f'Not enough money to buy products in {priority_attr}')
-                self.ensure_back(check_btn)
-                continue
+                report('skipped', '废铁商店货币不足，已跳过相应商品')
+                self.ensure_back(RUBBISH_SHOP_CHECK)
             except PurchaseTimeTooLong:
-                logger.warning(f'Purchase timeout for {priority_attr}')
-                continue
-            except Exception as e:
-                logger.error(e)
-                continue
+                report('failed', '废铁商店购买超时', retryable=True)
+            except Exception as exc:
+                logger.exception(exc)
+                report('failed', '废铁商店处理异常', type(exc).__name__, retryable=True)
             finally:
                 del_cached_property(self, priority_attr)
 
+        for key, label in priorities:
+            step(key, label, purchase, key)
         self.config.task_delay(schedule=True)

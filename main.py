@@ -27,6 +27,7 @@ from module.exception import (
     ScreenshotError,
 )
 from module.logger import logger
+from module.execution.context import report
 from module.notify import handle_notify
 
 sys.stdout.reconfigure(encoding='utf-8')
@@ -65,14 +66,21 @@ class NikkeAutoScript:
         report_statistics(config_name=self.config_name)
 
     @cached_property
+    def execution(self):
+        from module.execution.recorder import ExecutionRecorder
+        return ExecutionRecorder(self.config_name)
+
+    @cached_property
     def config(self):
         try:
             config = NikkeConfig(config_name=self.config_name)
             return config
         except RequestHumanTakeover:
+            report('blocked', '需要手动处理游戏状态', '请查看本次详情及游戏画面')
             logger.critical('Request human takeover')
             exit(1)
         except Exception as e:
+            report('failed', '执行过程中发生异常', type(e).__name__, retryable=True)
             logger.exception(e)
             exit(1)
 
@@ -95,6 +103,7 @@ class NikkeAutoScript:
 
             return device
         except RequestHumanTakeover:
+            report('blocked', '需要手动处理游戏状态', '请查看本次详情及游戏画面')
             self._post_action()
             logger.critical('Request human takeover')
             if self.config.Notification_WhenDailyTaskCrashed:
@@ -106,6 +115,7 @@ class NikkeAutoScript:
                 )
             exit(1)
         except AccountError:
+            report('blocked', '游戏登录状态需要处理', '重新登录后再重试')
             self._post_action()
             logger.critical('Game offline, please relogin or input account')
             if self.config.Notification_WhenDailyTaskCrashed:
@@ -117,6 +127,7 @@ class NikkeAutoScript:
                 )
             exit(1)
         except ScreenResolutionNotEnough:
+            report('blocked', '桌面分辨率不足', '请检查显示器和游戏窗口设置')
             self._post_action()
             logger.critical('Screen resolution not enough')
             if self.config.Notification_WhenDailyTaskCrashed:
@@ -128,6 +139,7 @@ class NikkeAutoScript:
                 )
             exit(1)
         except Exception as e:
+            report('failed', '执行过程中发生异常', type(e).__name__, retryable=True)
             self._post_action()
             logger.exception(e)
             if self.config.Notification_WhenDailyTaskCrashed:
@@ -154,6 +166,43 @@ class NikkeAutoScript:
         """
         return command in self.config.INDEPENDENT_TASKS or command in self.config.INDEPENDENT_TASKS_UNDER
 
+    def startup(self):
+        self.ensure_game_ready()
+
+    def prepare_startup(self):
+        if not any(
+            command != 'NKAS' and task.get('Scheduler', {}).get('Enable')
+            and not self.is_independent_task(command)
+            for command, task in self.config.data.items() if isinstance(task, dict)
+        ):
+            return
+        while True:
+            self.serial_report_due(datetime.now())
+            if self.serial_wait_turn('startup') and self.driver_wait_turn('startup'):
+                if not self.run('startup', skip_first_screenshot=True):
+                    self.is_first_task = False
+                return
+            del_cached_property(self, 'config')
+
+    def ensure_game_ready(self):
+        from module.handler import assets
+        from module.handler.login import LoginHandler
+
+        if not self.device.app_is_running():
+            logger.info('Startup check: game is closed, starting and logging in')
+            self.start()
+            return
+        self.device.screenshot()
+        login = LoginHandler(self.config, device=self.device)
+        login_buttons = (assets.LOGIN_PAGE_CHECK, assets.LOGO_PAGE_CHECK, assets.LOGIN_CHECK, assets.LOGIN_CHECK_B)
+        if getattr(self.device, 'login_required', False) or any(
+            login.appear(button, offset=30) for button in login_buttons
+        ):
+            logger.info('Startup check: entering the game before the selected task')
+            login.handle_app_login()
+        else:
+            logger.info('Startup check: game is already running, continue the selected task')
+
     def run(self, command, skip_first_screenshot=False):
         try:
             if command in ('auto_main_story', 'auto_main_collectible'):
@@ -163,13 +212,19 @@ class NikkeAutoScript:
                     raise RequestHumanTakeover
             for retry in range(4):
                 try:
-                    # 妮游社等独立任务不需要device
-                    if not self.is_independent_task(command) and not skip_first_screenshot:
-                        self.device.screenshot()
+                    # All game entry points share this check; independent tasks never create a device.
+                    if not self.is_independent_task(command):
+                        if command not in ('start', 'restart', 'startup'):
+                            self.ensure_game_ready()
+                        if not skip_first_screenshot:
+                            self.device.screenshot()
                     try:
                         self.__getattribute__(command)()
                     except GameStart:
+                        if retry >= 3:
+                            raise GameStuckError(f'Task `{command}` still requires login after 3 recoveries')
                         self.start()
+                        continue
                     return True
                 except GameSystemError as e:
                     logger.error(f'Task `{command}`: {e}')
@@ -198,12 +253,18 @@ class NikkeAutoScript:
         except (GameStuckError, GameTooManyClickError, ScreenshotError) as e:
             logger.error(e)
             self.save_error_log()
-            logger.warning(f'Game stuck, {self.device.package} will be restarted in 10 seconds')
+            retry_only = getattr(self.config, 'execution_retry', False)
+            if retry_only:
+                logger.warning('Stop the current retry after recovery failure; preserve the game state')
+            else:
+                logger.warning(f'Game stuck, {self.device.package} will be restarted in 10 seconds')
             logger.warning('If you are playing by hand, please stop NKAS')
             self.config.task_call('Restart')
-            self.device.sleep(10)
+            if not retry_only:
+                self.device.sleep(10)
             return False
         except GamePageUnknownError:
+            report('failed', '无法识别当前游戏页面', '检查游戏网络和画面状态后重试', retryable=True)
             logger.info('Game server may be under maintenance or network may be broken, check server status now')
             # self.device.app_stop()
             logger.critical('Game page unknown')
@@ -219,6 +280,7 @@ class NikkeAutoScript:
             self._post_action()
             exit(1)
         except GameServerUnderMaintenance as e:
+            report('blocked', '游戏服务器正在维护', '维护结束后再重试')
             logger.error(e)
             self.device.app_stop()
             if self.config.Notification_WhenDailyTaskCrashed:
@@ -231,6 +293,7 @@ class NikkeAutoScript:
             self._post_action()
             exit(1)
         except CaptchaRequired:
+            report('blocked', '需要手动处理游戏验证码')
             logger.critical('Captcha required, please handle manually')
             if self.config.Notification_WhenDailyTaskCrashed:
                 handle_notify(
@@ -242,6 +305,7 @@ class NikkeAutoScript:
             self._post_action()
             exit(1)
         except RequestHumanTakeover:
+            report('blocked', '需要手动处理游戏状态', '请查看本次详情及游戏画面')
             logger.critical('Request human takeover')
             if self.config.Notification_WhenDailyTaskCrashed:
                 handle_notify(
@@ -253,6 +317,7 @@ class NikkeAutoScript:
             self._post_action()
             exit(1)
         except AccountError:
+            report('blocked', '游戏登录状态需要处理', '重新登录后再重试')
             logger.critical('Game offline, please relogin or input account')
             if self.config.Notification_WhenDailyTaskCrashed:
                 handle_notify(
@@ -264,6 +329,7 @@ class NikkeAutoScript:
             self._post_action()
             exit(1)
         except Exception as e:
+            report('failed', '执行过程中发生异常', type(e).__name__, retryable=True)
             logger.exception(e)
             image_path = self.save_error_log()
             if self.config.Notification_WhenDailyTaskCrashed:
@@ -402,6 +468,16 @@ class NikkeAutoScript:
 
         Recycling(config=self.config, device=self.device).run()
 
+    def messenger(self):
+        from module.messenger.messenger import Messenger
+
+        Messenger(config=self.config, device=self.device).run()
+
+    def side_quest(self):
+        from module.side_quest.side_quest import SideQuest
+
+        SideQuest(config=self.config, device=self.device).run()
+
     def outpost_story(self):
         from module.outpost.outpost_story import OutpostStory
 
@@ -527,6 +603,12 @@ class NikkeAutoScript:
 
         Blablalink(config=self.config).run('exchange')
 
+    def auto_push(self):
+        """执行实例中单独启用的推图任务，复用设备、输入互斥和执行简报。"""
+        from module.campaign.task import AutoPush
+
+        AutoPush(self.config, device=self.device).run()
+
     def auto_main_story(self):
         """自动主线（剧情）任务入口。
 
@@ -535,13 +617,13 @@ class NikkeAutoScript:
         """
         from module.campaign.campaign import Campaign
 
-        Campaign(config=self.config, device=self.device).run(purpose='story')
+        Campaign(config=self.config, device=self.device).run()
 
     def auto_main_collectible(self):
         """自动主线（收集品）任务入口，与剧情任务共用同一套推图流程。"""
         from module.campaign.campaign import Campaign
 
-        Campaign(config=self.config, device=self.device).run(purpose='collectible')
+        Campaign(config=self.config, device=self.device).run()
 
     def auto_tower(self):
         from module.daemon.auto_tower import AutoTower
@@ -629,6 +711,8 @@ class NikkeAutoScript:
         self.driver_release()
         self.config.start_watching()
         while 1:
+            if self.execution.store.has_retry(self.config_name):
+                return False
             if datetime.now() > future:
                 return True
             if self.stop_event is not None:
@@ -831,6 +915,9 @@ class NikkeAutoScript:
             str: Name of the next task.
         """
         while 1:
+            retry = self.execution.retry(self.config)
+            if retry:
+                return retry
             task = self.config.get_next()
             self.config.task = task
             self.config.bind(task)
@@ -841,6 +928,7 @@ class NikkeAutoScript:
                 release_resources(next_task=task.command)
 
             if task.next_run > datetime.now():
+                self.execution.idle()
                 self.serial_report_due(task.next_run)
                 # 未到执行时间，进入排队等待：Web UI 显示"等待中"
                 self.serial_report_waiting()
@@ -869,17 +957,21 @@ class NikkeAutoScript:
         try:
             self._loop()
         finally:
-            self.driver_release()
+            try:
+                self.execution.stop()
+            finally:
+                self.driver_release()
 
     def run_once(self, command, skip_first_screenshot=False):
         """执行单次任务，在释放设备控制权前还原已接管的 PC 游戏窗口。"""
         try:
+            self.config.init_task(inflection.camelize(command))
             while 1:
                 self.serial_report_due(datetime.now())
                 if not self.serial_wait_turn(command) or not self.driver_wait_turn(command):
                     del_cached_property(self, 'config')
                     continue
-                result = self.run(command, skip_first_screenshot=skip_first_screenshot)
+                result = self.run_recorded(command, skip_first_screenshot, single=True)
                 if (
                     'device' in self.__dict__ and self.config.Client_Platform == 'win'
                     and self.config.PCClient_AutoRestoreResolution
@@ -887,9 +979,62 @@ class NikkeAutoScript:
                     self._post_action()
                 return result
         finally:
+            self.execution.idle()
+            self.execution.stop()
             self.driver_release()
 
+    def loop_retries(self):
+        """A stopped instance resumes only explicitly selected jobs, then stops again."""
+        logger.set_file_logger(self.config_name)
+        try:
+            while self.execution.store.has_retry(self.config_name) or self.execution.job:
+                if self.stop_event is not None and self.stop_event.is_set():
+                    break
+                task = self.execution.retry(self.config)
+                if not task:
+                    continue
+                self.serial_report_due(datetime.now())
+                if not self.serial_wait_turn(task) or not self.driver_wait_turn(task):
+                    del_cached_property(self, 'config')
+                    continue
+                self.run_recorded(inflection.underscore(task), skip_first_screenshot=(task == 'Restart'))
+                del_cached_property(self, 'config')
+        finally:
+            try:
+                self.execution.stop()
+            finally:
+                self.driver_release()
+
+    def run_recorded(self, command, skip_first_screenshot=False, single=False):
+        task = inflection.camelize(command)
+        attempt = self.execution.begin(task, self.config, single=single)
+        success, error = None, None
+        try:
+            if not single and not self.is_independent_task(task):
+                self.device.config = self.config
+                self.device.stuck_record_clear()
+                self.device.click_record_clear()
+                from module.base.watchdog import WaitGuard
+                limit = 3600 if task in ('SoloRaid', 'AutoPush') else 1800 if task in ('Event', 'Event2', 'SimulationRoom') else 900
+                self.device._execution_guard = WaitGuard(self.device, f'{task}总执行时限',
+                                                        timeout=limit, warn_after=120)
+            success = self.run(command, skip_first_screenshot=skip_first_screenshot)
+            if success and task == 'Restart':
+                report('success', '游戏启动 / 重启流程已完成')
+            return success
+        except BaseException as exc:
+            error = exc
+            raise
+        finally:
+            device = self.__dict__.get('device')
+            if device is not None and '_execution_guard' in device.__dict__:
+                del device._execution_guard
+            screenshot = self.execution.screenshot(attempt, device)
+            attempt.finish(success, error, screenshot)
+            self.execution.end_retry()
+
     def _loop(self):
+        self.prepare_startup()
         while 1:
             # Check update event from GUI
             if self.stop_event is not None:
@@ -925,18 +1070,10 @@ class NikkeAutoScript:
                 del_cached_property(self, 'config')
                 continue
             # 妮游社等独立任务不需要device，不需要操作游戏
-            if not self.is_independent_task(task):
-                # Init device and change server
-                _ = self.device
-                self.device.config = self.config
-
-                # Run
-                logger.info(f'Scheduler: Start task `{task}`')
-                self.device.stuck_record_clear()
-                self.device.click_record_clear()
+            logger.info(f'Scheduler: Start task `{task}`')
 
             logger.hr(task, level=0)
-            success = self.run(inflection.underscore(task), skip_first_screenshot=(task == 'Restart'))
+            success = self.run_recorded(inflection.underscore(task), skip_first_screenshot=(task == 'Restart'))
             logger.info(f'Scheduler: End task `{task}`')
             self.is_first_task = False
 

@@ -35,6 +35,10 @@ DRAG_REPORT_INTERVAL = 0.004
 DRAG_MIN_STEPS = 8
 DRAG_MAX_DURATION = 0.6
 DRAG_SETTLE_DELAY = 0.06
+# 拖动终点允许光标滞后到位的时长；中途路点滞后不判失败（下一个路点仍按绝对坐标定位）。
+# 实录 2026-10-22：RDP 会话里第13个路点光标 0.265 秒后才到 (1073, 770)，目标 (1074, 771)，
+# 原先按 0.1 秒未到判拖动失败，推图任务随之结束。
+DRAG_LANDING_TIMEOUT = 0.5
 # 连续失败达到该次数时，移动先尝试恢复驱动，其他操作直接中止。
 FAILURE_LIMIT = 10
 MOVE_RECOVERY_LIMIT = 3
@@ -130,6 +134,8 @@ class VirtualMouseInput(Input):
         self._move_recoveries = 0
         self._landing_warned = False
         self.mouse_driver = shared_mouse()
+        if getattr(self.mouse_driver, 'session_local', False) is True:
+            self.move_backend = 'cursor'
         logger.info(f'Virtual mouse move backend: {self.move_backend}')
         self._preflight()
 
@@ -158,6 +164,10 @@ class VirtualMouseInput(Input):
             raise RequestHumanTakeover
         if self._channel_ready():
             return
+        if getattr(self.mouse_driver, 'session_local', False) is True:
+            logger.error('RDP session input is unavailable. Check the Interception RDP mouse binding; '
+                         'console HID input and automatic driver repair are disabled in this session.')
+            raise RequestHumanTakeover
         # repair 前必须释放本进程持有的设备句柄：重装期间句柄被占用会让 Windows 以
         # PNP_VetoOutstandingOpen 拒绝移除，repair 必然失败。幽灵设备（代码 45）场景下
         # open() 成功、句柄常驻，正是这条路径在自我占用。
@@ -194,7 +204,10 @@ class VirtualMouseInput(Input):
         幽灵设备（代码 45）下接口照样能打开、IOCTL 也返回成功，只测 open() 会把它误判成
         可用；完全没有鼠标子设备记录（None）时同样无法投递报告，必须先修复。
         """
-        return self.mouse_driver.open() and sub_device_present() is True
+        # fork：会话内输入代理（RDP 会话）不经过 HID 子设备，open() 成功即可用
+        return self.mouse_driver.open() and (
+            getattr(self.mouse_driver, 'session_local', False) is True or sub_device_present() is True
+        )
 
     def ensure_channel(self):
         """确认驱动通道可用，不可用时按启动预检的顺序修复一次，返回修复后是否可用。
@@ -206,6 +219,8 @@ class VirtualMouseInput(Input):
         """
         if self._channel_ready():
             return True
+        if getattr(self.mouse_driver, 'session_local', False) is True:
+            return False
         self.mouse_driver.close()
         if driver_package_present() and repair_driver() and self._channel_ready():
             return True
@@ -266,7 +281,9 @@ class VirtualMouseInput(Input):
         绝对定位本身不产生 WM_INPUT 位移，但 NIKKE 的输入层读系统光标位置，所以对游戏
         可见；偏差过大时告警（每次会话只报一次），避免「点在了别的地方」却没有任何报错。
         """
-        if not self.mouse_driver.set_cursor(x, y):
+        # 实录 2026-10-22（22-36）：RDP 下光标大跳到拖动起点偶尔超过后端 0.1 秒核对，整轮推图因
+        # 「drag start failed」中止；与拖动终点相同，按下前仍要求 2px 内到位，只是给足到位时间。
+        if not self.mouse_driver.set_cursor(x, y) and not self._await_landing((int(x), int(y))):
             return False
         actual_x, actual_y = self.mouse_driver.cursor()
         offset_x, offset_y = actual_x - int(x), actual_y - int(y)
@@ -361,7 +378,9 @@ class VirtualMouseInput(Input):
     # ------------------------------------------------------------------
     # 拖拽
     # ------------------------------------------------------------------
-    def mouse_swipe(self, p1, p2, speed=1.0):
+    def mouse_swipe(self, p1, p2, speed=1.0, paced=False):
+        """paced为真时（仅光标直定位后端）按流逝时间推进路点，单次定位慢时跳过中间点，
+        手势总时长保持名义值；默认按固定段数逐点推进（RDP 下每段约15ms，150段实际约2.7秒）。"""
         x1, y1 = int(p1[0]), int(p1[1])
         x2, y2 = int(p2[0]), int(p2[1])
         distance = ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5
@@ -379,7 +398,9 @@ class VirtualMouseInput(Input):
                 self._checked(False, f'drag down ({x1}, {y1})')
                 return
             try:
-                if self.move_backend == 'cursor':
+                if self.move_backend == 'cursor' and paced:
+                    ok = self._drag_paced(x1, y1, x2, y2, duration)
+                elif self.move_backend == 'cursor':
                     ok = self._drag_absolute(x1, y1, x2, y2, steps, interval)
                 else:
                     ok = self.mouse_driver.drag_stream(x2, y2, steps, interval, buttons=BTN_LEFT)
@@ -391,7 +412,42 @@ class VirtualMouseInput(Input):
             if not self._checked(ok, f'drag ({x1}, {y1}) -> ({x2}, {y2})'):
                 return
             time.sleep(DRAG_SETTLE_DELAY)
-        logger.debug(f'Virtual mouse drag ({x1}, {y1}) -> ({x2}, {y2}), {duration:.2f}s / {steps} 段')
+        logger.debug(f'Virtual mouse drag ({x1}, {y1}) -> ({x2}, {y2}), {duration:.2f}s / '
+                     + ('按时长推进' if paced and self.move_backend == 'cursor' else f'{steps} 段'))
+
+    def _drag_paced(self, x1, y1, x2, y2, duration):
+        """按流逝时间把光标沿直线推到终点：每次定位到「此刻应到」的位置，定位慢就少发中间点。"""
+        start = time.perf_counter()
+        span_x, span_y = x2 - x1, y2 - y1
+        ratio = 0.
+        while ratio < 1.:
+            time.sleep(DRAG_REPORT_INTERVAL)
+            ratio = min(1., (time.perf_counter() - start) / duration)
+            target = (round(x1 + span_x * ratio), round(y1 + span_y * ratio))
+            if not self._drag_step(target, ratio >= 1.):
+                logger.error(f'Virtual mouse paced drag failed: target={target}, '
+                             f'actual={self.mouse_driver.cursor()}, elapsed={time.perf_counter() - start:.3f}s')
+                return False
+        return True
+
+    def _drag_step(self, target, final):
+        """定位一个拖动路点；中途路点光标滞后只记调试日志，终点须在 DRAG_LANDING_TIMEOUT 内到位。"""
+        if self.mouse_driver.set_cursor(*target):
+            return True
+        if not final:
+            logger.debug(f'Virtual mouse drag waypoint lagging: target={target}, actual={self.mouse_driver.cursor()}')
+            return True
+        return self._await_landing(target)
+
+    def _await_landing(self, target):
+        """光标在 DRAG_LANDING_TIMEOUT 内落到目标 2px 内才算定位成功。"""
+        deadline = time.perf_counter() + DRAG_LANDING_TIMEOUT
+        while time.perf_counter() < deadline:
+            actual = self.mouse_driver.cursor()
+            if abs(actual[0] - target[0]) <= 2 and abs(actual[1] - target[1]) <= 2:
+                return True
+            time.sleep(0.01)
+        return False
 
     def _drag_absolute(self, x1, y1, x2, y2, steps, interval):
         """直定位拖动：按等间隔把光标沿直线推到终点，每个路点都是绝对坐标。
@@ -403,7 +459,11 @@ class VirtualMouseInput(Input):
         span_x, span_y = x2 - x1, y2 - y1
         for index in range(1, steps + 1):
             ratio = index / steps
-            if not self.mouse_driver.set_cursor(round(x1 + span_x * ratio), round(y1 + span_y * ratio)):
+            target = (round(x1 + span_x * ratio), round(y1 + span_y * ratio))
+            if not self._drag_step(target, index == steps):
+                logger.error(f'Virtual mouse drag waypoint {index}/{steps} failed: '
+                             f'target={target}, actual={self.mouse_driver.cursor()}, '
+                             f'backend={type(self.mouse_driver).__name__}, elapsed={time.perf_counter() - start:.3f}s')
                 return False
             # 用绝对截止时刻推进，避免「发送」的开销逐轮累积成节拍漂移
             delay = start + index * interval - time.perf_counter()

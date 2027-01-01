@@ -121,8 +121,7 @@ class GeneratedConfig:
 
     # Group `GeneralShop`
     GeneralShop_enable = True
-    GeneralShop_priority = 'GRATIS > CORE_DUST_CASE > ORNAMENT'  # GRATIS, CORE_DUST_CASE, CORE_DUST, BATTLE_DATA_SET_CASE, BATTLE_DATA_SET, ORNAMENT
-    GeneralShop_gemPriority = None  # CREDIT, CORE_DUST, CORE_DUST_CASE, CREDIT_CASE, BATTLE_DATA_SET_CASE, MID_QUALITY_MOLD, HIGH_QUALITY_TICKET
+    GeneralShop_priority = 'GRATIS > CORE_DUST_CASE > ORNAMENT'  # GRATIS, CORE_DUST_CASE, ORNAMENT
 
     # Group `ArenaShop`
     ArenaShop_enable = False
@@ -170,7 +169,9 @@ class GeneratedConfig:
     OpponentSelection_SelectionStrategy = 'Min'  # Max, Middle, Min
 
     # Group `Conversation`
+    Conversation_OnlyFavourite = False
     Conversation_OnlyLogsNotMax = False
+    Conversation_ForceConsultation = False
 
     # Group `BlaAuth`
     BlaAuth_UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
@@ -222,7 +223,7 @@ class GeneratedConfig:
     CheerStrategy_Strategy = 'Most'  # Most, Few, Random
 
     # Group `Interception`
-    Interception_Boss = 'Kraken'  # Kraken, Indivilia, Harvester, MirrorContainer, Ultra
+    Interception_Boss = 'Kraken'  # Kraken, Indivilia, Harvester, MirrorContainer, Ultra, Special
     Interception_AchieveLevel = 1  # 1, 2, 3, 4, 5, 6, 7, 8, 9
     Interception_QuickBattleOnly = False
     Interception_DropScreenshotPath = None
@@ -250,12 +251,9 @@ class GeneratedConfig:
     Overclock_ModifierList = 'ENEMY_WEAPON_UP_3\nENEMY_ARMOR_UP_3\nENEMY_VITALS_UP_3\nNO_RECYCLING\nAGGRESSIVE_TACTICS\nRUSH_HOUR_3\nRELEVANT_PERSONNEL_ONLY'
 
     # Group `CampaignSettings`
-    CampaignSettings_Mode = 'story'  # story, cleanup
-    CampaignSettings_AutoEx = True
+    CampaignSettings_ResourceRepository = 'https://github.com/megumiss/NIKKEAutoScriptResource'
     CampaignSettings_DebugMode = False
-
-    # Group `CampaignCollectibleSettings`
-    CampaignCollectibleSettings_DebugMode = False
+    CampaignSettings_MissedEnemyScan = False
 
     # Group `AutoTower`
     AutoTower_Enable = True
@@ -306,6 +304,12 @@ class GeneratedConfig:
     # Group `Account`
     Account_Account = None
     Account_Password = None
+
+    # Group `CampaignMap`
+    CampaignMap_MapType = 'main'  # main
+    CampaignMap_RunMode = 'single'  # single, continuous
+    CampaignMap_Difficulty = 'normal'  # normal, hard
+    CampaignMap_Chapter = 'current'  # current, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50
 
     # Group `Storage`
     Storage_Storage = {}

@@ -2,14 +2,23 @@ import os
 import time
 from datetime import datetime
 
+from module.execution.context import report
 from module.base.timer import Timer
 from module.base.utils import point2str
 from module.daily_recruit.assets import *
 from module.logger import logger
 from module.notify import handle_notify
 from module.reward.assets import *
+# 通知框居中的蓝色「确认」：模拟室的素材就是它，资金不足的弹窗上实测 0.9995
+from module.simulation_room.assets import QUICK_SIMULATION_CONFIRM as NOTICE_CONFIRM
 from module.ui.page import *
 from module.ui.ui import UI
+
+# 单抽消耗「10」的红字实测 (111,29,29)，素材记的是 (120,46,47)，色差 18，默认阈值 10 认不出；
+# 友情点够的时候是白字，色差 60 以上（实录 2026-11-27）。
+SOCIAL_POINT_NOT_ENOUGH_COLOR_THRESHOLD = 30
+# 单抽点了这么多次都没出抽卡动画或结果，就不再点
+SOCIAL_RECRUIT_MAX_PENDING_CLICKS = 3
 
 
 class EndEventFree(Exception):
@@ -275,16 +284,32 @@ class DailyRecruit(UI):
             else:
                 break
 
+        # 点了单抽、还没看到抽卡结果的次数；看到了就清零（fork 6f1971f3）
+        pending_clicks = 0
         while recruit_count < recruit_times:
             self.device.screenshot()
 
             # 领取结果并稳定返回招募页后，才能判断是否有足够的友情点继续抽取。
-            if self.appear(SOCIAL_POINT_NOT_ENOUGH, static=False):
+            # 友情点不足：单抽消耗的「10」变成红字
+            if self.appear(SOCIAL_POINT_NOT_ENOUGH, threshold=SOCIAL_POINT_NOT_ENOUGH_COLOR_THRESHOLD, static=False):
                 logger.warning('There are not enough social point')
+                raise NotEnoughSocialPoint
+            # 点了单抽却弹出「通知：资金不足」。弹窗压暗了页面，红字认不出，单抽按钮却还能匹配上，
+            # 实录 2026-11-27 一天跑两次、第二次只剩 8 点，连点了 5 分钟。关掉弹窗按友情点不足处理。
+            if pending_clicks and self.appear(NOTICE_CONFIRM, offset=(10, 10)):
+                logger.info('Social point recruit blocked by a notice popup (not enough social point), close it')
+                self.close_notice_popup()
                 raise NotEnoughSocialPoint
 
             if self.appear_then_click(SOCIAL_RECRUIT, offset=(30, 30), interval=3):
-                self.handle_social_recruit_result()
+                pending_clicks += 1
+                if pending_clicks > SOCIAL_RECRUIT_MAX_PENDING_CLICKS:
+                    logger.warning(f'Clicked social recruit {pending_clicks - 1} times without any recruit result, give up')
+                    self.close_notice_popup()
+                    raise NotEnoughSocialPoint
+                if not self.handle_social_recruit_result():
+                    continue
+                pending_clicks = 0
                 self.device.click_record_clear()
                 recruit_count += 1
                 logger.info(f'Social point recruit count: {recruit_count}/{recruit_times}')
@@ -292,15 +317,30 @@ class DailyRecruit(UI):
         logger.info('Social point recruit has done')
         return True
 
-    def handle_social_recruit_result(self):
+    def close_notice_popup(self, tries=5):
+        """点通知框居中的「确认」，直到框消失；没有框就什么都不做。"""
+        for _ in range(tries):
+            if not self.appear(NOTICE_CONFIRM, offset=(10, 10)):
+                return True
+            self.device.click(NOTICE_CONFIRM)
+            time.sleep(1)
+            self.device.screenshot()
+        return not self.appear(NOTICE_CONFIRM, offset=(10, 10))
+
+    def handle_social_recruit_result(self, timeout=15):
+        """等抽卡结果并点掉；超时没看到结果（多半是资金不足弹窗）返回 False，交给外层判断。"""
+        result_timer = Timer(timeout, count=timeout).start()
+        seen_result = False
         while 1:
             self.device.screenshot()
 
             # 跳过
             if self.appear_then_click(RECRUIT_SKIP, offset=(30, 30), interval=1, static=False):
+                seen_result = True
                 continue
             # 确认
             if self.appear(RECRUIT_CONFIRM, offset=(30, 30), static=False):
+                seen_result = True
                 if self.appear(RECRUIT_NIKKE_SSR, threshold=20):
                     # 截图保存
                     saved_path = self.save_drop_image(self.device.image, self.config.DailyRecruit_ScreenshotPath)
@@ -322,9 +362,15 @@ class DailyRecruit(UI):
                     # 顶部货币图标会随数量移动，使用位置固定的单抽按钮确认返回。
                     if self.appear(SOCIAL_RECRUIT, offset=(30, 30)):
                         if return_timer.reached():
-                            return
+                            return True
                     else:
                         return_timer.reset()
+
+            if not seen_result and self.appear(NOTICE_CONFIRM, offset=(10, 10)):
+                return False
+            if not seen_result and result_timer.reached():
+                logger.warning('Social recruit result not shown')
+                return False
 
     def run(self):
         self.ui_ensure(page_recruit)
@@ -332,18 +378,21 @@ class DailyRecruit(UI):
         if self.config.DailyRecruit_EventFreeRecruit:
             try:
                 self.event_free_recruit()
+                report('success', '已处理活动免费招募')
             except EndEventFree:
-                pass
+                report('skipped', '当前没有可用的活动免费招募')
         # 150钻单抽
         if self.config.DailyRecruit_Ordinary150GemRecruit:
             try:
                 self.ordinary_150gem_recruit()
+                report('success', '已处理配置的宝石招募')
             except NotEnoughOrdinaryTimes:
-                pass
+                report('skipped', '宝石折扣招募当前不可用')
         # 友情点单抽
         if self.config.DailyRecruit_SocialPointRecruit:
             try:
                 self.social_point_recruit()
+                report('success', '已完成配置的友情点招募')
             except NotEnoughSocialPoint:
-                pass
+                report('blocked', '友情点不足，未完成配置招募')
         self.config.task_delay(schedule=True)

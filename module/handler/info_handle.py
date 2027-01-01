@@ -18,7 +18,7 @@ from module.exception import (
 )
 from module.handler.assets import *
 from module.logger import logger
-from module.ui.assets import GOTO_BACK, MAIN_CHECK
+from module.ui.assets import FACILITY_BACK, FACILITY_ENTER, GOTO_BACK, MAIN_CHECK
 
 STUCK_RECOVERY_MINUTES = 3
 
@@ -106,6 +106,16 @@ class InfoHandler(ModuleBase):
 
         return False
 
+    # VOLT TRIP 掷骰子小游戏，仅关闭窗口，不掷骰子
+    # 实录 2026-11-01/02：每天首次登录领完奖励后弹出，登录流程不认识，干等 300 秒才杀游戏重开
+    def handle_volt_trip(self):
+        if self.appear(VOLT_TRIP_CHECK, offset=(30, 30)) and self.appear_then_click(
+            VOLT_TRIP_CLOSE, offset=(30, 30), interval=3
+        ):
+            return True
+
+        return False
+
     # 露菲扭蛋，抽三次
     def handle_rupee_eggs(self):
         if self.appear(RUPEE_EGG_CHECK, offset=30):
@@ -172,6 +182,17 @@ class InfoHandler(ModuleBase):
             ANNOUNCEMENT, offset=(30, 30), interval=3, threshold=0.74, static=False
         ):
             return True
+
+    def handle_outpost_move_mode(self):
+        """误入前哨基地「请选择要移动的建筑」模式时，点底部蓝色「取消」退出。
+
+        实录 2026-11-16：前哨剧情把基地左上角的图标误认成剧情条目点了一下，游戏进入移动建筑模式。
+        这个模式下页面、剧情按钮都认不出，脚本空等 6 分钟才 GameStuck 重启游戏。
+        """
+        if self.appear_then_click(OUTPOST_MOVE_CANCEL, offset=(20, 20), interval=2):
+            logger.info('Outpost building move mode, cancel')
+            return True
+        return False
 
     def handle_announcement(self):
         if ANNOUNCEMENT_CHECK.match_with_scale(
@@ -242,6 +263,16 @@ class InfoHandler(ModuleBase):
 
     def ui_additional(self, check_system_error=True):
         """处理任务等待期间出现的奖励、公告和登录等界面。"""
+        # 前哨基地里认不出的建筑会弹详情面板（返回/进入），先关掉，免得底下的灰色领取字样被误认（fork）
+        if self.appear(FACILITY_BACK, offset=10, threshold=0.9) and self.appear(
+            FACILITY_ENTER, offset=10, threshold=0.9
+        ):
+            return self.appear_then_click(FACILITY_BACK, offset=10, threshold=0.9, interval=1)
+
+        # 前哨基地移动建筑模式下认不出任何页面，先退出来（fork 915a7f4a）
+        if self.handle_outpost_move_mode():
+            return True
+
         if self.handle_level_up():
             return True
 
@@ -304,7 +335,7 @@ class InfoHandler(ModuleBase):
                 continue
 
             # 弹窗下的主页仍可能匹配模板，需同时检查颜色，确认遮罩已经消失。
-            returned_to_main = self.appear(MAIN_CHECK, offset=30) and self.appear(MAIN_CHECK, threshold=10)
+            returned_to_main = self.appear(MAIN_CHECK, offset=30) and self.appear(MAIN_CHECK, threshold=20)
             returned_to_login = self.appear_any(
                 [LOGIN_PAGE_CHECK, LOGO_PAGE_CHECK, LOGIN_CHECK, LOGIN_CHECK_B], offset=(30, 30)
             )

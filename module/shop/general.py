@@ -1,4 +1,5 @@
 import re
+from module.execution.context import report
 from functools import cached_property
 
 from module.base.button import Button
@@ -9,16 +10,11 @@ from module.logger import logger
 from module.map.map_grids import SelectedGrids
 from module.shop.assets import (
     CANCEL,
-    CREDIT_CURRENCY,
-    CREDIT_CURRENCY_2,
-    GEM_CURRENCY,
-    GEM_CURRENCY_2,
+    CREDIT,
     GENERAL_SHOP_CHECK,
     GOTO_GENERAL_SHOP,
-    GRATIS,
+    GRATIS_B,
     GRATIS_REFRESH,
-    HIGH_QUALITY_TICKET,
-    MID_QUALITY_MOLD,
     ORNAMENT,
     REFRESH,
 )
@@ -34,42 +30,30 @@ class GeneralShop(ShopBase):
         else:
             priority = self.config.GeneralShop_priority
 
-        priority = [i for i in re.sub(r'\s+', '', priority).split('>') if i]
-        gem_priority = [i for i in re.sub(r'\s+', '', self.config.GeneralShop_gemPriority or '').split('>') if i]
-        self._credit_product_names = set(priority)
-        self._gem_product_names = set(gem_priority)
-        priority = list(dict.fromkeys(priority + gem_priority))
+        priority = re.sub(r'\s+', '', priority).split('>')
         return SelectedGrids(
             [Product(i, self.config.GENERAL_SHOP_PRODUCT.get(i), self.assets.get(i)) for i in priority]
         )
 
-    @staticmethod
-    def _area_to_offset(btn: Button, area: tuple) -> tuple:
-        """把目标搜索区域换算成 self.appear 所需的相对 btn.area 的 4 元组偏移。"""
-        a = btn.area
-        return (area[0] - a[0], area[1] - a[1], area[2] - a[2], area[3] - a[3])
-
-    def credit_or_gratis(self, area: tuple) -> bool:
-        if self.appear(GRATIS, offset=self._area_to_offset(GRATIS, area), threshold=0.9, static=True):
+    @property
+    def credit_or_gratis(self) -> bool:
+        # 实录 2026-10-26（画质调低后）：免费价格图标模板 0.99，颜色 (67, 78, 86) 与素材 (76, 88, 97) 差 12，
+        # 阈值 5 判成不是免费，第一个免费商品没买。
+        if GRATIS_B.match(self._image, offset=(5, 5), threshold=0.96, static=False) and GRATIS_B.match_appear_on(
+            self._image, threshold=20
+        ):
             return True
-        for btn in (CREDIT_CURRENCY, CREDIT_CURRENCY_2):
-            if self.appear(btn, offset=self._area_to_offset(btn, area), static=True):
-                return True
-        return False
+        elif CREDIT.match(self._image, offset=(5, 5), threshold=0.96, static=False) and CREDIT.match_appear_on(
+            self._image, threshold=5
+        ):
+            return True
 
     def check_product_price(self, product: Button) -> bool:
-        # ORNAMENT 与两种铸模分别为固定信用点/珠宝槽位，直接放行也可避开第二排价格栏底部渐隐遮挡
-        if product.name in (ORNAMENT.name, GRATIS.name, MID_QUALITY_MOLD.name, HIGH_QUALITY_TICKET.name):
+        if product.name == ORNAMENT.name:
             return True
         area = _area_offset(product.button, (-50, 0, 50, 250))
-        if product.name in self._credit_product_names and self.credit_or_gratis(area):
-            return True
-        if product.name not in self._gem_product_names:
-            return False
-        for btn in (GEM_CURRENCY, GEM_CURRENCY_2):
-            if self.appear(btn, offset=self._area_to_offset(btn, area), static=True):
-                return True
-        return False
+        super().__setattr__('_image', self.device.image[area[1] : area[3], area[0] : area[2]])
+        return bool(self.credit_or_gratis)
 
     def refresh_shop(self, products: SelectedGrids, click_timer: Timer, skip_first_screenshot=True) -> SelectedGrids:
         while 1:
@@ -129,7 +113,9 @@ class GeneralShop(ShopBase):
             self.ensure_into_shop(GOTO_GENERAL_SHOP, GENERAL_SHOP_CHECK)
             self.process_purchase(self.general_shop_priority, True, True)
         except ShiftyShopReplaced:
+            report('skipped', '普通商店已被限时商店替换')
             logger.warning('General shop replaced by shifty shop')
         except NotEnoughMoneyError:
+            report('skipped', '普通商店余额不足，已跳过剩余商品')
             logger.error('The rest of money is not enough to buy this product')
             self.ensure_back(GENERAL_SHOP_CHECK)

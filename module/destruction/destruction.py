@@ -1,8 +1,9 @@
+from module.execution.context import report
 from module.base.timer import Timer
 from module.destruction.assets import *
 from module.logger import logger
 from module.ocr.ocr import Digit
-from module.ui.assets import DESTROY_CHECK
+from module.ui.assets import DESTROY_CHECK, REWARD_CHECK, REWARD_GOTO_DESTROY
 from module.ui.page import page_destroy
 from module.ui.ui import UI
 
@@ -27,6 +28,7 @@ class Destruction(UI):
     def destroy_free(self, skip_first_screenshot=True):
         logger.hr('Destruction')
         confirm_timer = Timer(2, count=3)
+        reopen_timer = Timer(3)
 
         reward = False
         while 1:
@@ -45,6 +47,19 @@ class Destruction(UI):
                 reward = True
                 continue
             if self.handle_paid_gift():
+                continue
+
+            # 歼灭弹窗刚打开时可能被公告识别误点外侧关掉，退回前哨基地页就重新打开
+            # 「一举歼灭」按钮已改版、模板认不出，按坐标点
+            if (
+                not reward
+                and not self.appear(DESTROY_CHECK, offset=10)
+                and self.appear(REWARD_CHECK, offset=10)
+                and reopen_timer.reached()
+            ):
+                logger.info('Destroy popup closed, reopen it')
+                self.device.click(REWARD_GOTO_DESTROY)
+                reopen_timer.reset()
                 continue
 
             # 歼灭结算完奖励后回到歼灭页，视为免费歼灭完成
@@ -134,4 +149,5 @@ class Destruction(UI):
         self.destroy_free()
         if self.config.Destruction_UseGem:
             self.destroy_gem()
+        report('success', '已处理配置范围内的歼灭次数')
         self.config.task_delay(schedule=True)

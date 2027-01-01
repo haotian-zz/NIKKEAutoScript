@@ -1,889 +1,1107 @@
-"""纯 3D 自动推图章节会话：串联观测、状态机、NavMesh 规划、交互执行与 WebUI 快照推送。"""
+"""生产任务的移动会话：复用原型导航闭环，设备与状态由 Campaign 持有。"""
 
-from functools import lru_cache
-import math
-from pathlib import Path
 import time
-from typing import Dict, List, Optional, Sequence, Tuple
+from pathlib import Path
 
+import cv2
 import numpy as np
 
+from module.base.timer import Timer
 from module.base.utils import publish_preview_frame
-from module.campaign.navigation.interact import (
-    activate_trigger,
-    collect_item,
-    engage_enemy,
-    finish_battle_takeover,
-    inspect_portal,
-    scout_target,
-)
-from module.campaign.navigation.navigator import Navigator
-from module.campaign.navigation.recovery import ensure_localized_frame
-from module.campaign.planning.planner import EX_AVOID_RADIUS, GoalPlanner, PlannedAction
-from module.campaign.planning.state import WorldState
-from module.campaign.report import GOAL_REASONS, LOCALIZATION, MINIMAP_MODES, label, points_text
-from module.campaign.scene_session import (
-    CampaignBaseSession,
-    DEFEAT_BACK_POINT,
-    DEFEAT_RETRY_POINT,
-    ENTRY_CLOSE_POINT,
-    SETTLE_TAP_INTERVAL,
-)
+from module.campaign.navigation import controls as goto
+from module.campaign.navigation.movement_feedback import SquadPositionChanged, TargetTriggered, collectible_indicator
+from module.campaign.navigation.pathfinding import NoConnectedRoad
+from module.campaign.navigation.pathfinding import RoadLocalizer as Localizer
+from module.campaign.navigation.session import NavigationSession
+from module.campaign.report import (ANCHOR_METHODS, ANCHOR_RESULTS, BATTLE_STATES, CAMERA_TRACKING,
+                                    CORRECTION_REASONS, LOCALIZATION, MINIMAP_MODES, MOVE_STATES,
+                                    NAVIGATION_METHODS, POSITION_KINDS, label, points_text)
+from module.campaign.run_state import describe_changes, located
+from module.campaign.timing import Stopwatch
+from module.campaign.vision.chapter import chapter_identity
+from module.campaign.vision.chapter_completion import overlay_anchor
 from module.campaign.vision import battle
-from module.campaign.vision.frame import CLIENT_H, CLIENT_W
-from module.campaign.vision.observer import CampaignObserver, FrameObservation
-from module.campaign.world.canvas import get_chapter_canvas
-from module.campaign.world.catalog import load_chapter_world
-from module.campaign.world.navmesh import NavPath, NavSegment
-from module.campaign.world.schema import ChapterWorld
+from module.campaign.vision.minimap import terrain
+from module.campaign.vision.observation import EXPANDED_ROI
+from module.campaign.vision.perception import expanded_minimap_masks, project_centers
+from module.campaign.vision.surface_motion import project
+from module.campaign.window import CampaignWindow, UiControlChanged, WindowChanged
+from module.config.config import TaskEnd
 from module.logger import logger
 
-# 战斗轮询间隔与最长等待（秒）。battle_state 使用 ROI 后单帧 <20ms，缩短轮询间隔加快弹窗与结算响应。
-BATTLE_POLL_SECONDS = 0.35
-BATTLE_TIMEOUT_SECONDS = 600.0
+# 单次执行（一章）的时限：到点后不再发新输入，等待中也停下交人工。按时间而不是输入次数限，
+# 是因为镜头拖动、小地图开合与侦察拖动的次数随地形差别很大，次数上限要么误停要么形同虚设。
+CHAPTER_TIME_LIMIT = 20 * 60
+# 单个目标的输入次数上限（含场景手势与小地图开合），挡住单个目标上的原地空转。
+TARGET_INPUT_BUDGET = 32
+# 侦察拖动：每屏最多拖几次把落点拖到面板中心、落点离中心多近就不再拖、单次拖动的最长距离
+# （客户区像素，起止点以面板中心对称，保证都落在 486×462 面板内）与拖完后的停稳等待。
+SCOUT_DRAGS = 3
+SCOUT_CENTER_TOLERANCE = 60.
+SCOUT_DRAG_MAX = 300.
+SCOUT_SETTLE_SECONDS = 1.0
+# 定位未被接受时最多再观测几轮：尚未展开时先展开回正，已展开则首轮只换新帧，
+# 之后每轮在面板内换一段视野。只用来救「配准差一点没过线」，连续失败仍按定位不可用处理。
+LOCALIZE_RETRIES = 3
+# 换视野的方向（客户区向量）、位移与停稳等待：起止点以面板中心对称，落点仍在 486×462 面板内。
+# 四个方向都留：视野已经贴着地图某一边时，沿那条边再拖是白费一次重试。
+PAN_DIRECTIONS = ((1., 0.), (-1., 0.), (0., 1.), (0., -1.))
+PAN_PIXELS = 140.
+PAN_SETTLE_SECONDS = 1.0
+# 展开定位首次失败后仅补一次小幅地图平移，避免在相同视野上反复更换侦察目标。
+EXPANDED_RETRY_PIXELS = 60.
+# 战斗接管的固定点击落点（客户区像素）：准备弹窗的两个按钮、弹窗右上角关闭和 AUTO 开关；
+# 结算继续落点由当前帧 END_FIGHTING 提示定位，不使用画面中心代替。
+# 战败的两个点（重新挑战／返回）由执行层按重试次数选用，常量放这里是为了所有落点在一处。
+QUICK_BATTLE_POINT = (1014, 842)
+ENTER_BATTLE_POINT = (1014, 916)
+ENTRY_CLOSE_POINT = (1147, 513)
+AUTO_POINT = (105, 35)
+DEFEAT_BACK_POINT = (73, 908)
+DEFEAT_RETRY_POINT = (1688, 926)
+# 每个按钮自己的最短点击间隔（秒），与仓库 appear_then_click 的 interval 同义：一次点击没生效时，
+# 间隔内的轮询不再重复点。数值照仓库的战斗循环取（进入战斗／快速战斗 2~5 秒、结算 1 秒、自动射击 5 秒）。
+ENTRY_TAP_INTERVAL = 2.
+SETTLE_TAP_INTERVAL = 1.
+AUTO_TAP_INTERVAL = 5.
+# 野外动作前的等待：画面不是野外（加载、过场、黑屏）时按这个间隔重看，最多等这么多秒。
+FIELD_POLL_SECONDS = 0.5
+FIELD_WAIT_LIMIT = 30.
+# AUTO 的点按策略：连续这么多帧都读成关闭外观才点，且同一场战斗最多点一次。实机里 AUTO 按钮
+# 叠在场景上、HUD 会淡出或整体挪动，单帧判据偶尔会把开着的读成关着；照单帧就点，那一下正好
+# 把自动射击关掉（开与关是同一个按钮），战斗会被拖长甚至打输。
+AUTO_CONFIRM_FRAMES = 2
+# 点过 AUTO 后仍连续读成关闭、且过了 AUTO_TAP_INTERVAL，再按一次游戏的 AUTO 快捷键 TAB（同一场最多一次）。
+# 实录 2026-10-26（10-22 HARD）：战斗中 AUTO 被关掉，点了一次没生效就禁止再切，整场手动射击打输；
+# 用户按 TAB 打开 AUTO 后打过。点击没落地时开关没变，前后都读成关闭才补这一下，不会把开着的关掉。
+AUTO_HOTKEY = 'tab'
+# 设备卡死判据的续期阈值（秒）：它判的是「一直在等某个按钮匹配成功」，而推图全程不做按钮匹配，
+# 计时到 6 分钟就会在 device.screenshot 里抛 GameStuckError('Wait too long')；
+# 调度器只在每个任务开始时清一次计时，而一章可能跑满 20 分钟，所以这里提前续期。
+STUCK_CLEAR_SECONDS = 300
 
 
-def describe_observation(obs: FrameObservation) -> str:
-    """将单帧 3D 观测压成一行客观可读日志。"""
-    if obs.minimap_mode is None:
-        return '小地图关闭' if obs.minimap_closed else '未检测到小地图'
-    loc = obs.localization
-    if loc is None:
-        return f'{label(MINIMAP_MODES, obs.minimap_mode)}小地图，未执行定位'
-    parts = [
-        f'{label(MINIMAP_MODES, obs.minimap_mode)}小地图',
-        f'定位 {label(LOCALIZATION, loc.status)}({loc.mode}, IoU={loc.iou:.3f}, prec={loc.precision:.3f}, {loc.elapsed_ms:.0f}ms)',
-    ]
-    if obs.squad_xyz is not None:
-        parts.append(f'小队 3D {points_text(obs.squad_xyz)}')
-    if obs.enemies:
-        names = [e.stage_name or e.kind for e in obs.enemies]
-        parts.append(f'可见敌人 {len(obs.enemies)}({", ".join(names)})')
-    if obs.doors:
-        d_txt = ', '.join(f'{d.game_object}:{d.state}' for d in obs.doors)
-        parts.append(f'光幕[{d_txt}]')
-    if obs.triggers:
-        t_txt = ', '.join(f'{t.game_object}:{t.state}' for t in obs.triggers)
-        parts.append(f'机关[{t_txt}]')
+# 共享移动闭环的进度字段（emit 的键）与它们在日志里的写法。闭环只传英文标识与原始数值，
+# 翻译集中在这里：顺序固定让同一字段每次出现在同一位置，表外的键按 key=value 追加，
+# 新增字段因此不会在日志里悄悄丢掉，也不会让这一行整行打不出来（格式化失败同样退回 key=value）。
+MOVE_FIELDS = (
+    ('state', lambda value: f'状态 {label(MOVE_STATES, value)}'),
+    ('message', lambda value: '' if value is None else str(value)),
+    ('movement_clicks', lambda value: f'第 {value} 次移动'),
+    ('position', lambda value: f'小队位置 {points_text(value)}'),
+    ('distance', lambda value: f'距离 {float(value):.1f} 像素'),
+    ('iou', lambda value: f'道路重合度 {float(value):.3f}'),
+    ('click', lambda value: f'点击位置 {points_text(value)}'),
+    ('road_remaining', lambda value: f'剩余道路距离 {float(value):.1f} 像素'),
+    ('target_marker', lambda value: f'目标标记 {points_text(value)}'),
+    ('navigation_method', lambda value: f'落点算法 {label(NAVIGATION_METHODS, value)}'),
+    ('planned_target', lambda value: f'规划目标 {points_text(value)}'),
+    ('plan_camera_pans', lambda value: f'本段第 {value} 次平移'),
+    ('camera_pans', lambda value: f'累计平移 {value} 次'),
+    ('camera_drag', lambda value: f'拖动画面 {points_text(value)}'),
+    ('camera_gain', lambda value: f'画面跟手比例 {float(value):.2f}'),
+    ('camera_response', lambda value: f'本次画面跟手比例 {float(value):.2f}'),
+    ('camera_tracking', lambda value: f'镜头位置来源 {label(CAMERA_TRACKING, value)}'),
+    ('camera_batch_pans', lambda value: f'本批已平移 {value} 次'),
+    ('camera_correction_reason', lambda value: f'提前收尾的原因：{label(CORRECTION_REASONS, value)}'),
+    ('camera_view_position', lambda value: f'视野中心 {points_text(value)}'),
+    ('camera_view_offset', lambda value: f'目标离注视点 {points_text(value)}'),
+    ('camera_position_kind', lambda value: f'视野坐标类型 {label(POSITION_KINDS, value)}'),
+    ('camera_anchor', lambda value: f'展开地图校正 {label(ANCHOR_RESULTS, value)}'),
+    ('camera_anchor_error', lambda value: f'展开地图校正失败：{value}'),
+    ('camera_anchor_shift', lambda value: f'校正位移 {points_text(value)}'),
+    ('camera_anchor_viewport', lambda value: f'校正后的视野中心 {points_text(value)}'),
+    ('start_registration', lambda value: f'起始对齐 {label(LOCALIZATION, value)}'),
+    ('start_iou', lambda value: f'起始对齐的道路重合度 {float(value):.3f}'),
+    ('start_offset', lambda value: f'与小队定位相差 {float(value):.1f} 像素'),
+    ('squad_anchor', lambda value: f'小队箭头锚点 {points_text(value)}'),
+    ('click_offset', lambda value: f'相对镜头注视点 {points_text(value)}'),
+    ('fused_iou', lambda value: f'容差对齐的道路重合度 {float(value):.3f}'),
+    ('fused_deviation', lambda value: f'偏离拖动方向 {float(value):.1f} 像素'),
+    ('anchor_method', lambda value: f'箭头锚点来源 {label(ANCHOR_METHODS, value)}'),
+    ('ground_anchor', lambda value: f'地面锚点 {points_text(value)}'),
+    ('arrow_attempts', lambda value: f'箭头采样 {value} 帧'),
+    ('arrow_missed_frames', lambda value: f'箭头漏检 {value} 帧'),
+    ('arrow_fallback', lambda value: f'箭头回退原因：{value}'),
+    ('arrow_recoveries', lambda value: f'找回箭头 {value} 次'),
+    ('anchor_recovery_error', lambda value: f'找回箭头失败：{value}'),
+    ('camera_replans', lambda value: f'镜头重定位 {value} 次'),
+    ('squad_before_pan', lambda value: f'平移前小队位置 {points_text(value)}'),
+    ('squad_after_pan', lambda value: f'平移后小队位置 {points_text(value)}'),
+    ('wait_samples', lambda value: f'停稳采样 {value} 次'),
+    ('wait_player_compact', lambda value: '小队圆环未读到' if value is None else f'小队圆环 {points_text(value)}'),
+    ('elevator_entry', lambda value: f'电梯入口 {points_text(value)}'),
+    ('elevator_exit', lambda value: f'电梯出口 {points_text(value)}'),
+    ('elevator_distance', lambda value: f'离电梯入口 {float(value):.1f} 像素'),
+    ('elevator_route', lambda value: f'要坐 {len(value)} 段电梯'),
+    ('elevator_transfers', lambda value: f'已确认传送 {len(value)} 次'),
+    ('wake_target', lambda value: f'唤醒目标 {points_text(value)}' if value else '没有可唤醒的目标'),
+)
+
+
+def describe_move(values):
+    """把共享闭环的一次进度回调压成一行可读中文；表外字段按 key=value 追加在后面。
+
+    message 已经是一句完整中文时不再重复打状态：带 message 的回调说的就是同一件事
+    （例如 state=planning 配「正在自动换算道路落点…」），两样都打只会让每行长一倍。
+    """
+    parts, used = [], set()
+    for key, render in MOVE_FIELDS:
+        if key not in values:
+            continue
+        used.add(key)
+        if key == 'state' and values.get('message'):
+            continue
+        try:
+            text = render(values[key])
+        except (TypeError, ValueError, KeyError, IndexError):
+            text = f'{key}={values[key]}'
+        if text:
+            parts.append(text)
+    parts.extend(f'{key}={value}' for key, value in values.items() if key not in used)
     return '，'.join(parts)
 
 
-def _trim_nav_path_to_squad(
-    path: NavPath,
-    squad_xyz: Optional[Sequence[float]],
-) -> Tuple[List[NavSegment], float]:
-    """按小队当前 3D 位置裁剪 NavPath 已走过的前缀分段，并返回实时剩余分段与步行距离。
+def describe_snapshot(snapshot):
+    """把一帧业务观测压成一行中文：定位可信度、小队位置、小地图形态与各路识别的计数。"""
+    minimap = snapshot.get('minimap') or {}
+    detail = [f"定位 {label(LOCALIZATION, snapshot.get('localization'))}"]
+    if snapshot.get('squad') is not None:
+        detail.append(f"小队位置 {points_text(snapshot['squad'])}")
+    detail.append(f"小地图 {label(MINIMAP_MODES, minimap.get('mode')) if minimap else '不可用'}")
+    detail.append(f"小地图敌人标记 {len(minimap.get('enemies') or [])} 个")
+    detail.append(f"底图投影敌人 {len(snapshot.get('enemies') or [])} 个")
+    detail.append(f"场景目标 {len(snapshot.get('objects') or [])} 个")
+    detail.append(f"光幕 {len(snapshot.get('barriers') or [])} 处")
+    detail.append(f"挡路光幕 {len(snapshot.get('blocks') or [])} 处")
+    return '，'.join(detail)
 
-    使用高程加权距离定位最近步行段，防止立体交叉高架桥误匹配到不同楼层，且穿过传送门后
-    会自动丢弃门前旧段；若小队偏离路径超过 15 世界单位则保留完整规划分段避免误截。
+
+class InputBudgetExceeded(RuntimeError):
+    """单次执行超过时限或同一个目标的操作次数用尽；不可降级为普通目标失败后继续点击。"""
+
+    def __init__(self, message, reason='input_budget'):
+        """区分单段时间预算与单目标输入预算，后者不能因持续模式而重新开始。"""
+        super().__init__(message)
+        self.reason = reason
+
+
+
+class CampaignInput:
+    """生产驱动代理：每次新手势先校验会话并扣预算，释放操作不受停止与失焦限制。
+
+    这里也是「真正发出去过手势」的唯一记账点：小地图开合走的是 `device.click_xy`（未包装的原始驱动），
+    只经过 `before_input` 这道闸门、不开手势，所以不能算进 `session.gestures`。
     """
-    if squad_xyz is None or not path.segments:
-        return list(path.segments), float(path.distance)
 
-    sq = np.asarray(squad_xyz, dtype=np.float64)
-    best_dist2 = float('inf')
-    best_seg_i = -1
-    best_pt_i = 0
-    best_proj = sq
+    def __init__(self, session, handler):
+        """只保存代理关系，不取得新驱动；驱动仍由任务调度器管理。"""
+        self.session, self.handler = session, handler
 
-    for seg_i, seg in enumerate(path.segments):
-        if seg.kind != 'walk' or len(seg.points) < 2:
-            continue
-        pts = [np.asarray(p, dtype=np.float64) for p in seg.points]
-        for i in range(len(pts) - 1):
-            a, b = pts[i], pts[i + 1]
-            ab = b - a
-            ab2 = float(np.dot(ab, ab))
-            t = 0.0 if ab2 < 1e-9 else float(np.clip(np.dot(sq - a, ab) / ab2, 0.0, 1.0))
-            proj = a + ab * t
-            diff = sq - proj
-            # 垂直高程加权，避免上下层立交桥错误吸附到异层路段
-            weighted_d2 = float(diff[0] * diff[0] + diff[2] * diff[2] + 6.25 * diff[1] * diff[1])
-            if weighted_d2 < best_dist2:
-                best_dist2 = weighted_d2
-                best_seg_i = seg_i
-                best_pt_i = i
-                best_proj = proj
+    def __getattr__(self, name):
+        """仅包装产生输入的方法；mouse_up 直通，保证取消后仍能释放已按下鼠标。"""
+        value = getattr(self.handler, name)
+        if name not in ('mouse_click', 'mouse_swipe', 'mouse_down', 'mouse_move'):
+            return value
 
-    if best_seg_i < 0 or math.sqrt(best_dist2) > 15.0:
-        return list(path.segments), float(path.distance)
+        def send(*args, **kwargs):
+            """发送前校验窗口、弹窗与预算，发送后任一次驱动失败都立即停止。"""
+            self.session.before_input()
+            evidence = getattr(self.session, 'evidence', None)
+            if evidence is not None:
+                snapshot = self.session.owner.last_snapshot or {}
+                context = {key: snapshot.get(key) for key in
+                           ('localization', 'squad', 'roi_to_map', 'map', 'registration') if key in snapshot}
+                evidence.before(name, getattr(self.session, 'input_frame', None),
+                                args=args, kwargs=kwargs, purpose=self.session.request['purpose'],
+                                identity=self.session.expected_identity, localization=context)
+            # 闸门放行之后才算一次真手势：只有它可能让小队移动或镜头平移（见 reuse_reason）。
+            self.session.gestures += 1
+            result = value(*args, **kwargs)
+            if getattr(self.handler, '_failures', 0):
+                raise WindowChanged(f'鼠标操作 {name} 发送失败。')
+            return result
 
-    matched = path.segments[best_seg_i]
-    sq_tuple = (float(sq[0]), float(sq[1]), float(sq[2]))
-    proj_tuple = (float(best_proj[0]), float(best_proj[1]), float(best_proj[2]))
-
-    walk_pts: List[Tuple[float, float, float]] = [sq_tuple]
-    next_wp = np.asarray(matched.points[best_pt_i + 1], dtype=np.float64)
-    if float(np.linalg.norm(sq - best_proj)) >= 0.7 and float(np.linalg.norm(best_proj - next_wp)) >= 0.4:
-        walk_pts.append(proj_tuple)
-    for pt in matched.points[best_pt_i + 1:]:
-        if float(np.linalg.norm(np.asarray(pt, dtype=np.float64) - np.asarray(walk_pts[-1], dtype=np.float64))) >= 0.25:
-            walk_pts.append(pt)
-    if len(walk_pts) == 1:
-        end_pt = matched.points[-1]
-        if float(np.linalg.norm(np.asarray(end_pt, dtype=np.float64) - sq)) >= 0.3:
-            walk_pts.append(end_pt)
-
-    trimmed: List[NavSegment] = []
-    if len(walk_pts) >= 2:
-        trimmed.append(NavSegment(kind='walk', points=tuple(walk_pts)))
-    trimmed.extend(path.segments[best_seg_i + 1:])
-
-    rem_dist = 0.0
-    for seg in trimmed:
-        if seg.kind == 'walk' and len(seg.points) >= 2:
-            for i in range(len(seg.points) - 1):
-                rem_dist += float(
-                    np.linalg.norm(
-                        np.asarray(seg.points[i + 1], dtype=np.float64)
-                        - np.asarray(seg.points[i], dtype=np.float64)
-                    )
-                )
-    return trimmed, round(rem_dist, 1)
+        return send
 
 
-def _project_walk_points_2d(w2c, points_3d: Sequence[Sequence[float]]) -> List[List[float]]:
-    """将 3D 步行路点投影为 2D 画布像素并折叠亚像素抖动点，始终保留起止端点。"""
-    if len(points_3d) < 2:
-        return []
-    projected = [list(w2c(p)) for p in points_3d]
-    out = [projected[0]]
-    for pt in projected[1:-1]:
-        if math.hypot(pt[0] - out[-1][0], pt[1] - out[-1][1]) >= 0.8:
-            out.append(pt)
-    last = projected[-1]
-    if math.hypot(last[0] - out[-1][0], last[1] - out[-1][1]) >= 0.25 or len(out) == 1:
-        out.append(last)
-    return out
+class CampaignLocalizer:
+    """给共享闭环提供定位与道路接口；配准看原图，寻路只看最新切开图。"""
+
+    def __init__(self, matcher, cut):
+        """使用已绑定章节的 MapMatcher，避免读取原型的全局默认章节或修改全局设置。"""
+        self.matcher, self.cut = matcher, cut
+        self.old_matrix = goto.ROI_TO_PLANE
+
+    @property
+    def road(self):
+        """当前封锁切开后的道路；解封更新 cut 后不需要重建定位器。"""
+        return self.cut.road
+
+    @property
+    def route_labels(self):
+        """共享 A* 所需的八像素连通分区，与 road 同一修订。"""
+        return self.cut.regions
+
+    def route(self, start, target):
+        """沿用原型 A*，先按原始坐标检查分量，防止网格吸附跨过光幕。"""
+        home = self.cut.component(start)
+        if not home or self.cut.component(target) != home:
+            raise NoConnectedRoad('目标不在当前能走到的区域里。')
+        return Localizer.route(self, np.asarray(start, float), np.asarray(target, float))
+
+    def locate(self, panel, tag, require_player=True, expected_position=None):
+        """把原始展开 ROI 配准到底图；视野观测可无小队，但低质量配准一律拒绝。
+
+        tag 是这次定位的画面标识，由调用方在留存证据图时使用，不拼进失败文本：
+        那句话要给人看，画面标识对用户没有意义（调用方的日志里已经写清是第几次尝试）。
+        expected_position 只约束当前可见的实测小队圆环；小队离屏时仍按无锚点道路配准处理。
+        """
+        road, valid, player = expanded_minimap_masks(panel, require_player=require_player)
+        has_player = player is not None
+        options = {'expected_position': expected_position} if has_player and expected_position is not None else {}
+        if not has_player:
+            player = np.array(panel.shape[1::-1], float) / 2
+        report = self.matcher.match_panel(panel, road, valid, player, **options)
+        if report['status'] != 'accepted':
+            raise RuntimeError(f"展开地图定位未通过（{label(LOCALIZATION, report['status'])}）。")
+        position = np.asarray(report['position'], float)
+        matrix = np.asarray(report['roi_to_map'], float)
+        if position.shape != (2,) or matrix.shape != (3, 3) or not np.isfinite(matrix).all():
+            raise ValueError('展开地图定位算出的坐标无效。')
+        if not np.isfinite(position).all():
+            raise ValueError('展开地图定位算出了非有限坐标。')
+        return dict(report, iou=report['road_iou'], player_roi=player.tolist() if has_player else None,
+                    position_kind='squad' if has_player else 'viewport')
 
 
-def _serialize_route_segments(
-    w2c,
-    target_id: str,
-    segments: Sequence[NavSegment],
-    distance: float,
-) -> Optional[dict]:
-    """将结构化 3D NavSegment 序列投影为前端路线载荷（保留 walk/portal 分段并兼容旧 points）。"""
-    out_segs: List[dict] = []
-    flat_pts: List[List[float]] = []
-    uses_portal = False
+class CampaignSession(NavigationSession):
+    """任务 Device 上的会话，复用 NavigationSession 的 plan、停稳与收尾，不创建采集器窗口。"""
 
-    for seg in segments:
-        if seg.kind == 'portal' and seg.enter_pos is not None and seg.exit_pos is not None:
-            pts_2d = [list(w2c(seg.enter_pos)), list(w2c(seg.exit_pos))]
-            seg_dict: Dict[str, object] = {'kind': 'portal', 'points': pts_2d}
-            if seg.portal_id:
-                seg_dict['portal_id'] = seg.portal_id
-            out_segs.append(seg_dict)
-            uses_portal = True
-        else:
-            pts_2d = _project_walk_points_2d(w2c, seg.points)
-            if len(pts_2d) < 2:
-                continue
-            out_segs.append({'kind': 'walk', 'points': pts_2d})
-        for pt in pts_2d:
-            if not flat_pts or flat_pts[-1] != pt:
-                flat_pts.append(pt)
+    def __init__(self, owner, navigation=True):
+        """绑定章节与设备，首次 start 才取焦；可见主线入口不建立地图定位依赖。
 
-    if not out_segs or len(flat_pts) < 2:
-        return None
-    return {
-        'target_id': target_id,
-        'points': flat_pts,
-        'segments': out_segs,
-        'distance': round(float(distance), 1),
-        'uses_portal': uses_portal,
-    }
-
-
-@lru_cache(maxsize=8)
-def _cached_chapter_route_base(chapter: int, difficulty: str) -> Optional[dict]:
-    """按章节静态路线步骤顺序一次性计算贴合 3D NavMesh 的全章参考路线并缓存。
-
-    模拟开局门锁与沿途机关解锁顺序，逐段区分步行与传送门跳转并投影到 2D 画布像素，
-    供 WebUI 低开销叠加显示全章规划骨架，避免快照轮询时重复寻路。
-    """
-    world = load_chapter_world(int(chapter), str(difficulty))
-    route = world.route
-    if route is None or not route.steps:
-        return None
-    canvas = get_chapter_canvas(world.chapter)
-    w2c = canvas.world_to_canvas
-
-    open_door_ids = {d.id for d in world.doors if d.start_state == 1}
-    active_portal_ids = {ps.id for ps in world.portal_sets if not ps.bind_trigger_ids}
-    cur_pos = world.squad_spawners[0] if world.squad_spawners else route.steps[0].pos
-
-    steps_out: List[dict] = []
-    for step in route.steps:
-        closed_doors = [d for d in world.doors if d.id not in open_door_ids]
-        active_portals = [ps for ps in world.portal_sets if ps.id in active_portal_ids]
-        nav_path = world.navmesh.find_path(
-            cur_pos,
-            step.pos,
-            closed_doors=closed_doors,
-            portal_pairs=active_portals,
-            simplify=True,
-        )
-        if nav_path is None:
-            # 兜底（如互斥可重复双光幕或返程刷新步骤）：放开拓扑约束仍保持严格贴合路网
-            nav_path = world.navmesh.find_path(
-                cur_pos,
-                step.pos,
-                closed_doors=(),
-                portal_pairs=world.portal_sets,
-                simplify=True,
-            )
-        segs_2d: List[dict] = []
-        if nav_path is not None:
-            for seg in nav_path.segments:
-                if seg.kind == 'portal' and seg.enter_pos is not None and seg.exit_pos is not None:
-                    segs_2d.append({
-                        'kind': 'portal',
-                        'points': [list(w2c(seg.enter_pos)), list(w2c(seg.exit_pos))],
-                    })
-                else:
-                    pts_2d = _project_walk_points_2d(w2c, seg.points)
-                    if len(pts_2d) >= 2:
-                        segs_2d.append({'kind': 'walk', 'points': pts_2d})
-
-        steps_out.append({
-            'order': step.order,
-            'zone': step.zone,
-            'kind': step.kind,
-            'id': step.id,
-            'stage_id': step.stage_id,
-            'label': step.label,
-            'category': step.category,
-            'position': list(w2c(step.pos)),
-            'segments': segs_2d,
-        })
-        cur_pos = step.pos
-
-        if step.kind == 'trigger':
-            for uid in step.unlocks_doors:
-                if uid in world.door_by_id:
-                    open_door_ids.add(uid)
-                elif uid in world.portal_set_by_id:
-                    active_portal_ids.add(uid)
-            for did in world.doors_by_trigger.get(step.id, ()):
-                open_door_ids.add(did)
-            for pid in world.portals_by_trigger.get(step.id, ()):
-                active_portal_ids.add(pid)
-
-    return {'zone_count': route.zone_count, 'steps': steps_out}
-
-
-def _build_chapter_route_snapshot(
-    world: ChapterWorld,
-    state: Optional[WorldState],
-    action: Optional[PlannedAction],
-) -> Optional[dict]:
-    """将缓存的全章静态路线标注上当前运行进度（done / current / pending），供地图底图叠加。"""
-    base = _cached_chapter_route_base(world.chapter, world.difficulty)
-    if base is None:
-        return None
-    steps = []
-    for item in base['steps']:
-        is_current = False
-        if action is not None and action.kind not in ('done', 'none'):
-            if item['stage_id'] is not None and action.stage_id == item['stage_id']:
-                is_current = True
-            elif item['kind'] == 'trigger' and action.kind == 'trigger' and action.target_id == item['id']:
-                is_current = True
-        if is_current:
-            status = 'current'
-        elif state is not None:
-            if item['kind'] == 'stage' and item['stage_id'] in state.stages:
-                rec_st = state.stages[item['stage_id']].status
-                status = 'done' if rec_st in ('cleared', 'empty') else 'pending'
-            elif item['kind'] == 'trigger' and item['id'] in state.triggers:
-                trec = state.triggers[item['id']]
-                bound_doors = world.doors_by_trigger.get(item['id'], ())
-                bound_portals = world.portals_by_trigger.get(item['id'], ())
-                all_unlocked = bool(bound_doors or bound_portals) and (
-                    all(state.doors[did].status == 'open' for did in bound_doors if did in state.doors)
-                    and all(state.portal_sets[pid].status == 'active' for pid in bound_portals if pid in state.portal_sets)
-                )
-                status = 'done' if (trec.status == 'on' or all_unlocked) else 'pending'
-            else:
-                status = 'pending'
-        else:
-            status = 'pending'
-        steps.append({
-            'order': item['order'],
-            'zone': item['zone'],
-            'kind': item['kind'],
-            'id': item['id'],
-            'label': item['label'],
-            'category': item['category'],
-            'position': item['position'],
-            'status': status,
-            'segments': item['segments'],
-        })
-    return {'zone_count': base['zone_count'], 'steps': steps}
-
-
-def compute_destination_preview_path(
-    world: ChapterWorld,
-    state: Optional[WorldState],
-    obs: FrameObservation,
-    action: Optional[PlannedAction],
-) -> Optional[NavPath]:
-    """为绕行解封动作或定点侦察动作计算后续目的地预览路径（模拟对应机关已解封）。"""
-    if action is None or state is None or action.kind in ('done', 'none'):
-        return None
-    avoid_pts = state.alive_ex_positions()
-    avoid_rad = state.ex_avoid_radius(EX_AVOID_RADIUS)
-
-    # 1. 绕行踩机关：从机关位置出发，模拟该机关解封光幕/电梯后前往受阻目的地
-    if action.destination_xyz is not None and action.target_xyz is not None and action.destination_label != action.label:
-        unlock_doors = set(world.doors_by_trigger.get(action.target_id, ()))
-        unlock_portals = set(world.portals_by_trigger.get(action.target_id, ()))
-        if action.blocking_door_id:
-            if action.blocking_door_id in world.door_by_id:
-                unlock_doors.add(action.blocking_door_id)
-            elif action.blocking_door_id in world.portal_set_by_id:
-                unlock_portals.add(action.blocking_door_id)
-        sim_closed = [d for d in state.blocking_doors() if d.id not in unlock_doors]
-        sim_portals = list(state.active_portal_sets())
-        active_ids = {ps.id for ps in sim_portals}
-        for pid in unlock_portals:
-            if pid not in active_ids and pid in world.portal_set_by_id:
-                sim_portals.append(world.portal_set_by_id[pid])
-        path = world.navmesh.find_path(
-            action.target_xyz,
-            action.destination_xyz,
-            closed_doors=sim_closed,
-            portal_pairs=sim_portals,
-            avoid_points=avoid_pts,
-            avoid_radius=avoid_rad,
-            simplify=True,
-        )
-        if path is None:
-            path = world.navmesh.find_path(
-                action.target_xyz,
-                action.destination_xyz,
-                closed_doors=(),
-                portal_pairs=state.all_effective_portal_sets(),
-                simplify=True,
-            )
-        return path
-
-    # 2. 定点侦察（仅展开小地图扫描，小队尚未出发）：展示从当前小队通往侦察目标的道路预览
-    if action.kind == 'scout' and action.target_xyz is not None and obs.squad_xyz is not None:
-        path = world.navmesh.find_path(
-            obs.squad_xyz,
-            action.target_xyz,
-            closed_doors=state.blocking_doors(),
-            portal_pairs=state.active_portal_sets(),
-            avoid_points=avoid_pts,
-            avoid_radius=avoid_rad,
-            simplify=True,
-        )
-        if path is None:
-            path = world.navmesh.find_path(
-                obs.squad_xyz,
-                action.target_xyz,
-                closed_doors=(),
-                portal_pairs=state.all_effective_portal_sets(),
-                simplify=True,
-            )
-        return path
-    return None
-
-
-def build_webui_snapshot(
-    world: ChapterWorld,
-    obs: FrameObservation,
-    state: Optional[WorldState] = None,
-    action: Optional[PlannedAction] = None,
-    destination_path: Optional[NavPath] = None,
-) -> dict:
-    """将 3D 观测、状态机与规划路径投影到本章正射画布，生成 WebUI 监控快照。"""
-    canvas = get_chapter_canvas(world.chapter)
-    w2c = canvas.world_to_canvas
-
-    squad_2d = list(w2c(obs.squad_xyz)) if obs.squad_xyz is not None else None
-    enemies_2d = [
-        {
-            'kind': e.kind,
-            'position': list(w2c(e.world_xyz)),
-        }
-        for e in obs.enemies
-    ]
-
-    minimap_payload = None
-    if obs.minimap_mode is not None and obs.panel_size is not None:
-        minimap_payload = {
-            'image': obs.panel_jpeg_b64 or '',
-            'size': [int(obs.panel_size[0]), int(obs.panel_size[1])],
-            'squad': [round(obs.squad_panel_px[0], 1), round(obs.squad_panel_px[1], 1)] if obs.squad_panel_px else None,
-            'enemies': [
-                {'kind': e.kind, 'position': [round(e.panel_px[0], 1), round(e.panel_px[1], 1)]}
-                for e in obs.enemies
-            ],
-        }
-
-    # 3D 章节真值设施（机关与传送门直接从游戏解包数据投影；若存在运行态则同步动态翻转方向与锁定态）
-    facility_points = [
-        {'id': t.id, 'label': t.game_object, 'category': 'ground_mechanism', 'position': list(w2c(t.pos))}
-        for t in world.triggers
-    ] + [
-        {'id': p.id, 'label': p.game_object, 'category': 'ground_elevator', 'position': list(w2c(p.pos))}
-        for p in world.portals
-    ]
-    facility_transfers = []
-    for ps in world.portal_sets:
-        rec = state.portal_sets.get(ps.id) if state is not None else None
-        eff = ps.flipped() if (rec is not None and rec.reversed) else ps
-        facility_transfers.append({
-            'id': ps.game_object,
-            'entry': list(w2c(eff.enter_pos)),
-            'exit': list(w2c(eff.exit_pos)),
-            'directed': eff.directed,
-            'status': rec.status if rec is not None else 'active',
-        })
-
-    chapter_route = _build_chapter_route_snapshot(world, state, action)
-
-    snapshot = {
-        'chapter': world.chapter,
-        'difficulty': world.difficulty,
-        'captured_at': obs.captured_at,
-        'map': {'size': [canvas.width, canvas.height], 'digest': world.digest},
-        'minimap': minimap_payload,
-        'localization': obs.localization.status if obs.localization else 'rejected',
-        'squad': squad_2d,
-        'enemies': enemies_2d,
-        'facilities': {'points': facility_points, 'transfers': facility_transfers},
-        'chapter_route': chapter_route,
-    }
-
-    if state is not None:
-        remembered = []
-        for st in world.stages:
-            rec = state.stages[st.stage_id]
-            if rec.status == 'alive' or rec.status == 'engaged':
-                remembered.append({
-                    'id': st.game_object,
-                    'kind': st.category_name if st.category_name in ('normal', 'ex', 'boss') else 'normal',
-                    'position': list(w2c(st.pos)),
-                    'status': 'engaged' if rec.status == 'engaged' else 'pending',
-                    'visible': rec.last_seen_tick == state.tick,
-                })
-        blocks = []
-        for door in state.blocking_doors():
-            p1, p2 = door.segment_3d()
-            blocks.append({
-                'id': door.game_object,
-                'point': list(w2c(door.pos)),
-                'segment': [list(w2c(p1)), list(w2c(p2))],
-            })
-        mechanisms = [
-            {'id': tid, 'state': rec.status}
-            for tid, rec in state.triggers.items()
-        ]
-        memory: Dict[str, object] = {
-            'enemies': remembered,
-            'blocks': blocks,
-            'mechanisms': mechanisms,
-        }
-        if state.purpose == 'collectible':
-            memory['collectibles'] = [
-                {
-                    'id': it.id,
-                    'label': it.game_object,
-                    'position': list(w2c(it.pos)),
-                    'status': (
-                        'uncollected'
-                        if state.items[it.id].status == 'unknown'
-                        else state.items[it.id].status
-                    ),
-                    'reason': state.items[it.id].reason,
-                }
-                for it in world.items
-                if it.id in state.items
-            ]
-            if state.collectible_progress is not None:
-                memory['collectible_progress'] = [
-                    int(state.collectible_progress[0]),
-                    int(state.collectible_progress[1]),
-                ]
-        if action is not None and action.target_xyz is not None and action.kind not in ('done', 'none'):
-            goal_dict = {
-                'kind': action.kind,
-                'id': action.label,
-                'enemy_kind': action.enemy_kind,
-                'reason_text': label(GOAL_REASONS, action.reason),
-                'position': list(w2c(action.target_xyz)),
-            }
-            memory['goal'] = goal_dict
-
-            has_separate_dest = (
-                action.destination_xyz is not None
-                and action.destination_label is not None
-                and action.destination_label != action.label
-            )
-            if has_separate_dest:
-                memory['route_goal'] = {
-                    'kind': action.destination_kind or 'enemy',
-                    'id': action.destination_label,
-                    'enemy_kind': action.destination_enemy_kind,
-                    'reason_text': label(GOAL_REASONS, action.reason),
-                    'position': list(w2c(action.destination_xyz)),
-                }
-
-            routes_payload: Dict[str, object] = {}
-            if action.path is not None and len(action.path.points) >= 2:
-                trimmed_segs, rem_dist = _trim_nav_path_to_squad(action.path, obs.squad_xyz)
-                exec_route = _serialize_route_segments(w2c, action.label, trimmed_segs, rem_dist)
-                if exec_route is not None:
-                    routes_payload['execution'] = exec_route
-
-            dest_nav = destination_path
-            if dest_nav is None and (has_separate_dest or action.kind == 'scout'):
-                dest_nav = compute_destination_preview_path(world, state, obs, action)
-            if dest_nav is not None and len(dest_nav.points) >= 2:
-                dest_tid = action.destination_label if has_separate_dest else action.label
-                if action.kind == 'scout' and not has_separate_dest:
-                    dest_segs, dest_dist = _trim_nav_path_to_squad(dest_nav, obs.squad_xyz)
-                else:
-                    dest_segs, dest_dist = list(dest_nav.segments), float(dest_nav.distance)
-                dest_route = _serialize_route_segments(w2c, str(dest_tid), dest_segs, dest_dist)
-                if dest_route is not None:
-                    routes_payload['destination'] = dest_route
-
-            if routes_payload:
-                memory['routes'] = routes_payload
-        snapshot['memory'] = memory
-    return {'campaign': snapshot}
-
-
-class CampaignSession(CampaignBaseSession):
-    """单章 3D 推图运行会话：统一封装安全输入、观测、战斗接管与目标循环。"""
-
-    def __init__(
-        self,
-        owner,
-        world: ChapterWorld,
-        state: WorldState,
-        purpose: str = 'story',
-        collectible_store=None,
-    ):
-        self.world = world
-        self.state = state
-        self.purpose = purpose
-        self.collectible_store = collectible_store
-        self.observer: CampaignObserver = owner.observer
-        self.observer.bind(world.chapter, world.difficulty)
-
-        super().__init__(
-            owner,
-            Path(__file__).resolve().parents[2] / 'log/campaign/runs',
-            dict(
-                instance=getattr(owner.config, 'config_name', None),
-                task=owner.config.task.command,
-                chapter=world.chapter,
-                difficulty=world.difficulty,
-                client_size=[CLIENT_W, CLIENT_H],
-                purpose=purpose,
-            ),
-        )
-        self.last_obs: Optional[FrameObservation] = None
-        self.last_action: Optional[PlannedAction] = None
-        self._last_dest_action_id: Optional[int] = None
-        self._last_dest_path: Optional[NavPath] = None
-        self.navigator = Navigator(self)
-        self.planner = GoalPlanner(state, purpose=purpose)
-
-    def start(self):
+        navigation 为 False 时只允许复用窗口、输入、剧情与战斗接口，不调用道路规划方法。
+        """
+        self.owner = owner
+        self.expected_identity = (owner.current_chapter, owner.current_difficulty)
+        self.request = {'chapter': owner.current_chapter, 'difficulty': owner.current_difficulty,
+                        'purpose': 'position'}
+        self.index = 0
+        self.folder = Path(__file__).resolve().parents[2] / 'log/campaign' / (
+            f'{owner.current_difficulty}_{owner.current_chapter}')
+        self.localizer = CampaignLocalizer(owner.observer.matcher, owner.cut) if navigation else None
+        self.compact_matcher = owner.observer.matcher if navigation else None
+        self.package = owner.observer.package if navigation else None
+        self.win = CampaignWindow(owner)
+        self.win.stop_check = self.check_stop
         self.win.input_check = self.before_input
         self.win.pause = self.pause
-        if self.debug_mode:
-            self.trace.start()
-        self.win.focus()
+        self.win.frame_observer = self.observe_evidence
+        self.evidence = None
+        self.raw_handler = self.win.handler
+        self.win.handler = CampaignInput(self, self.raw_handler) if self.raw_handler is not None else None
+        self.inputs = 0
+        self.target_inputs = 0
+        # 真正发给游戏的手势数（点击／拖动／按下／移动）。inputs 把「只过闸门、不开手势」的小地图
+        # 开合也算进预算，所以判定画面有没有变过要用这一个（见 CampaignInput.send、reuse_reason）。
+        self.gestures = 0
+        self.deadline = None
+        self.popup_handling = False
+        self.chapter_overlay_validator = None
+        self.ui_validator = None
+        # 战斗接管中：准备弹窗不再是终态，允许会话自己点它上面的按钮。
+        self.battle_mode = False
+        # 仅已安装独立 EX 身份核对的清怪闭环可保留 EX 弹窗；其他导航保持原来的关闭策略。
+        self.accept_ex_entry = False
+        # 本场战斗给 AUTO 点过几次、连续几帧读成关闭外观，以及「不再重复点击」的告警是否已经打过。
+        self.auto_taps = 0
+        self.auto_off_frames = 0
+        self.auto_skip_logged = False
+        # 每个按钮上一次点击的时刻：战斗接管的按钮各自有最短点击间隔（见 tap 的 interval）。
+        self.tap_times = {}
+        # 战斗结束后的第一帧允许沿用战斗前的小队坐标（见 reuse_registration）。
+        self.reuse_squad = False
+        self.last_registration = None
+        self.scout_squad = None
+        # 最近一次可供导航使用的定位报告与当时的手势计数：navigate 每走一步都会重新观测小队，
+        # 而两次手势之间画面不会变，同一拍里的下一次观测直接复用（见 reusable_report）。
+        self.localized_report = None
+        self.collectible_mode = owner.config.task.command == 'auto_main_collectible'
 
-    def capture_field(self) -> np.ndarray:
-        return self.win.client()
+    def start(self):
+        """开始前要求已存在输入通道，取焦一次并锁定窗口；不在会话中重建驱动。时限从这里起算。
 
-    def raise_if_nonfield(self, field_bgr: np.ndarray, known_only: bool = False):
-        controller = getattr(self.owner, 'scene_controller', None)
-        if controller is not None:
-            controller.raise_if_needed(field_bgr, known_only=known_only)
-
-    def battle_popup_visible(self, field_bgr: np.ndarray) -> bool:
-        return battle.score(battle.ENTER_BATTLE_TPL, field_bgr, battle.ENTRY_ROI) >= battle.ENTRY_THRESHOLD
-
-    def popup(self, field_bgr: np.ndarray):
-        """关闭 EX 关卡准备弹窗，并将邻近 EX 关卡回写存活与强化避让半径，避免反复擦边弹窗。"""
-        if battle.ex_stage(field_bgr):
-            squad_xyz = (
-                self.last_obs.squad_xyz
-                if self.last_obs is not None and self.last_obs.squad_xyz is not None
-                else self.state.last_squad_xyz
-            )
-            prev_boost = self.state.ex_avoid_boost.copy()
-            hit = self.state.mark_ex_encountered(squad_xyz)
-            if hit is not None:
-                old_r = prev_boost.get(hit.stage_id, 0.0)
-                new_r = self.state.ex_avoid_boost.get(hit.stage_id, 0.0)
-                if new_r > old_r:
-                    logger.warning(
-                        f'触发 EX 关卡 {hit.game_object} 准备弹窗，已关闭并将绕行避让半径扩大至 {new_r:.1f}。'
-                    )
-            self.tap(ENTRY_CLOSE_POINT, SETTLE_TAP_INTERVAL)
-
-    def observe(
-        self,
-        field_bgr: np.ndarray,
-        *,
-        use_warm_start: bool = True,
-        expected_root: Optional[Sequence[float]] = None,
-        expected_camera_xz: Optional[Tuple[float, float]] = None,
-        skip_scene: bool = False,
-    ) -> FrameObservation:
-        obs = self.observer.observe(
-            field_bgr,
-            (self.world.chapter, self.world.difficulty),
-            time.time(),
-            use_warm_start=use_warm_start,
-            encode_panel=not skip_scene,
-            expected_root=expected_root,
-            stage_statuses=self.state.stage_status_map(),
-            expected_camera_xz=expected_camera_xz,
-            skip_scene=skip_scene,
-        )
-        self.last_obs = obs
-        return obs
-
-    def enrich_scene(
-        self,
-        field_bgr: np.ndarray,
-        obs: FrameObservation,
-        *,
-        expected_camera_xz: Optional[Tuple[float, float]] = None,
-    ) -> FrameObservation:
-        """在已有小地图定位结果的紧凑帧上补全 scene.onnx 与 FieldCamera 位姿。"""
-        enriched = self.observer.enrich_scene(
-            field_bgr,
-            obs,
-            stage_statuses=self.state.stage_status_map(),
-            expected_camera_xz=expected_camera_xz,
-            encode_panel=True,
-        )
-        self.last_obs = enriched
-        return enriched
-
-    def merge_observation(self, obs: FrameObservation, *, publish: bool = True) -> None:
-        self.state.update(obs)
-        if publish and obs.accepted:
-            self.publish_webui(obs, self.last_action)
-
-    def sync_collectible_store(self) -> None:
-        """将当前章节内存中的收集品状态与小地图进度落盘到持久化存储（收集品模式有效）。"""
-        store = self.collectible_store
-        if store is None or self.purpose != 'collectible':
-            return
-        for item_id, rec in self.state.items.items():
-            if rec.status == 'unknown':
-                continue
-            store.record_item_status(
-                self.world.difficulty,
-                self.world.chapter,
-                item_id,
-                rec.status,
-                rec.reason,
-                manual=rec.manual,
-                save=False,
-            )
-        if self.state.collectible_progress is not None:
-            done, total = self.state.collectible_progress
-            store.record_chapter_progress(
-                self.world.difficulty,
-                self.world.chapter,
-                done,
-                total,
-                unlocked=True,
-                source='minimap',
-                auto_confirm_full=True,
-                save=False,
-            )
-        store.save()
-
-    def clear_active_action(self):
-        """清空已完成或失效的当前动作与目的地预览缓存，防止转场/战后界面闪回旧路线。"""
-        self.last_action = None
-        self._last_dest_action_id = None
-        self._last_dest_path = None
-
-    def publish_webui(self, obs: FrameObservation, action: Optional[PlannedAction] = None):
-        dest_path = None
-        if action is not None:
-            aid = id(action)
-            if self._last_dest_action_id != aid:
-                self._last_dest_action_id = aid
-                self._last_dest_path = compute_destination_preview_path(self.world, self.state, obs, action)
-            dest_path = self._last_dest_path
-        source = build_webui_snapshot(self.world, obs, self.state, action, destination_path=dest_path)
-        publish_preview_frame(self.owner.device.image, interval=0, source=source)
-
-    def relocalize_after_transition(self) -> FrameObservation:
-        self.clear_active_action()
-        obs = ensure_localized_frame(self, settle_timeout=2.5)
-        if obs is not None and obs.accepted:
-            self.merge_observation(obs)
-            return obs
-        field = self.capture_field()
-        return self.observe(field, use_warm_start=False)
-
-    def run_battle_loop(self, max_retries: int = 2) -> str:
-        """接管战斗准备弹窗直至结算或回到野外，返回 'victory' | 'returned_to_field' | 'defeat'。
-
-        仅当真实战败次数超过 max_retries 或接管超时时返回 'defeat'；误触 EX 弹窗被关闭并
-        连续 5 帧确认返回野外时返回 'returned_to_field'，供上层继续重规划绕行而不误停机。
+        章节与难度只在这里核对一次：同一段执行里逐帧重读章节号不会带来新信息，章节真的变了会先
+        表现为配准与静态层对不上（定位不可用），而逐帧核对会让每个手势都多两次 OCR 与一张截图。
         """
-        logger.info('触发战斗接管流程。')
-        self.auto_taps = {key: 0 for key in battle.AUTO_CONTROLS}
-        self.auto_off_frames = {key: 0 for key in battle.AUTO_CONTROLS}
-        self.auto_skip_logged.clear()
-        self.auto_last_points.clear()
-        self.in_ex_battle = False
-        defeats = 0
-        deadline = time.monotonic() + BATTLE_TIMEOUT_SECONDS
-        seen_combat = False
-        seen_settlement = False
-        field_frames = 0
+        self.check_stop()
+        watch = Stopwatch()
+        self.deadline = time.monotonic() + CHAPTER_TIME_LIMIT
+        if self.win.handler is None:
+            raise WindowChanged('主线移动需要已连接的鼠标操作通道。')
+        self.folder.mkdir(parents=True, exist_ok=True)
+        from module.campaign.navigation.evidence import ActionEvidence
+        self.evidence = ActionEvidence(self.folder)
+        if not self.win.focus():
+            raise WindowChanged('无法读取游戏窗口位置。')
+        self.check()
+        self.verify_identity(self.win.client())
+        logger.info(f"主线会话开始：{self.expected_identity[1].upper()} 第 {self.expected_identity[0]} 章，"
+                    f"游戏窗口左上角 {self.win.client_origin()}，截图与身份核对耗时 {watch}；"
+                    f"单次执行最多 {CHAPTER_TIME_LIMIT // 60} 分钟，"
+                    f"同一个目标最多操作 {TARGET_INPUT_BUDGET} 次")
 
-        while time.monotonic() < deadline:
-            step = self.battle_step(close_entry=False)
-            state_name = step.get('state')
-            if state_name == 'field':
-                if seen_settlement:
-                    field_frames += 1
-                    if field_frames >= 2:
-                        logger.info('战斗/剧情结算完毕并已连续确认返回野外画面。')
-                        return 'victory'
-                elif seen_combat:
-                    # 战斗中爆裂演出可能单帧隐藏 HUD，需连续 5 帧确认野外才允许退出（如 EX 关被关闭）
-                    field_frames += 1
-                    if field_frames >= 5:
-                        logger.warning('未见胜利结算但已连续确认回到野外，结束本次战斗接管。')
-                        return 'returned_to_field'
+    def check_stop(self):
+        """遵守调度器的停止事件；使用 TaskEnd 保留调度器既有取消语义。"""
+        stop_event = self.owner.config.stop_event
+        if stop_event is not None and stop_event.is_set():
+            raise TaskEnd
+
+    def check(self):
+        """检查停止、时限与窗口状态；坐标或焦点变化属于安全失败，不允许换目标继续。
+
+        时限放在这里而不只在发输入前：等待停稳、复核换帧等阶段也会走到这里，超时就地停下。
+        战斗接管期间（battle_mode）不按单段时限打断：战斗有自己的 BATTLE_TIME_LIMIT，打到结算回野外后
+        下一次检查再结束本段。实录 2026-10-23（24-15A-2）：刚点进入战斗就到了 20 分钟，本段中断，
+        下一段从地图续跑时游戏还在战斗画面，读不到章节角标，整轮停止。
+        这里同时给设备的卡死判据续期（见 STUCK_CLEAR_SECONDS）：这一章的每一步观测都要经过
+        device.screenshot，而那个判据的前提「一直在等按钮匹配」在本会话里从头到尾都不成立。
+        """
+        self.check_stop()
+        if not self.battle_mode and self.deadline is not None and time.monotonic() >= self.deadline:
+            raise InputBudgetExceeded(f'主线单段执行超过 {CHAPTER_TIME_LIMIT // 60} 分钟时限。',
+                                      reason='segment_timeout')
+        stuck = getattr(self.owner.device, 'stuck_timer', None)
+        if isinstance(stuck, Timer) and stuck.current() > STUCK_CLEAR_SECONDS:
+            self.owner.device.stuck_record_clear()
+        self.win.check()
+
+    def begin_target(self, purpose):
+        """切换目标用途并重置单目标预算；执行时限与已验证箭头基准继续保留。"""
+        self.request['purpose'] = purpose
+        self.target_inputs = 0
+
+    def before_input(self):
+        """每次场景手势前核对战斗、章节浮层和收集品；超时或预算耗尽不发送下一次输入。
+
+        这里不重读章节身份：身份由 start 核对一次（见 verify_identity）。真正必须逐帧看的是
+        战斗弹窗、阻塞浮层与收集品提示。专门的浮层输入还须在此独立核验最新帧。
+        """
+        self.check()
+        if not self.popup_handling:
+            self.input_frame = self.win.client()
+            if self.chapter_overlay_validator is None:
+                self.identity(self.input_frame)
             else:
-                field_frames = 0
-                if state_name in ('entry', 'battle'):
-                    seen_combat = True
-                elif state_name in ('continue', 'story'):
-                    seen_combat = True
-                    seen_settlement = True
-                elif state_name == 'victory':
-                    if not seen_settlement:
-                        logger.info('战斗胜利结算，继续返回野外。')
-                    seen_combat = True
-                    seen_settlement = True
-                elif state_name == 'defeat':
-                    defeats += 1
-                    seen_settlement = False
-                    logger.warning(f'战斗失败（第 {defeats}/{max_retries} 次）。')
-                    if defeats > max_retries:
-                        self.in_ex_battle = False
-                        self.click_client(*DEFEAT_BACK_POINT)
-                        self.pause(SETTLE_TAP_INTERVAL)
-                        return 'defeat'
-                    self.click_client(*DEFEAT_RETRY_POINT)
-                    self.pause(1.5)
-                    continue
-            self.pause(BATTLE_POLL_SECONDS)
+                self.popup(self.input_frame)
+                self.check_collectible(self.input_frame)
+                if not self.chapter_overlay_validator(self.input_frame):
+                    raise WindowChanged('章节浮层在发送输入前已变化或未确认，未发送点击。')
+            if self.ui_validator is not None and not self.ui_validator(self.input_frame):
+                raise UiControlChanged('地图任务控件在发送输入前已变化或未确认，未发送点击。')
+        if self.target_inputs >= TARGET_INPUT_BUDGET:
+            raise InputBudgetExceeded(f'同一个目标已操作 {TARGET_INPUT_BUDGET} 次仍未完成，停止并交人工复核。')
+        self.inputs += 1
+        self.target_inputs += 1
 
-        logger.warning('战斗接管超时。')
-        return 'defeat'
+    def popup(self, field):
+        """战斗闸门：弹窗、战斗中、结算与可跳过剧情都抛给执行层，接管之内放行按钮点击。
 
-    def execute_chapter(self, initial_obs: Optional[FrameObservation] = None, max_rounds: int = 120) -> str:
-        """执行当前章节的 3D 推图主循环，返回终止原因 ('done' | 'stalled' | 'lost')。"""
-        obs = ensure_localized_frame(self, initial_obs=initial_obs)
-        if obs is None or not obs.accepted or obs.squad_xyz is None:
-            logger.warning('首帧定位失败，无法建立小队起点。')
-            return 'lost'
-        self.merge_observation(obs)
-        logger.info(f'推图会话就绪：{describe_observation(obs)}')
+        这几种画面上都不是主线地图，平时任何落点点击都可能点进战斗、点掉结算或点错按钮，所以立即
+        停止并交给执行层（普通关卡由执行层接管）；battle_mode 为真说明已经进入接管（或正要接管），
+        这时它们就是要被点的对象。EX 默认关闭；完整清怪闭环显式接管时只交出弹窗，
+        仍禁止本闸门点击进入战斗，须由执行层连续核对 EX 标题。
+        实机里点「进入战斗」之后战斗更早就开始了：外层若只认弹窗，就会在战斗画面上继续做野外动作
+        （点地图控件、点地面），所以战斗中与结算也在这里拦住。
+        识别战斗与剧情需要匹配多个模板，而这个闸门每个手势都会走一次，所以先用野外判据
+        挡掉正常情况：地图控件在画面上就说明不在战斗里。
+        """
+        score = goto.battle_popup_score(field)
+        if score <= .8:
+            if self.battle_mode or battle.field_visible(field):
+                return
+            kind = battle.battle_state(field)['state']
+            if kind in ('battle', 'victory', 'defeat', 'continue', 'story'):
+                self.preview(field)
+                raise TargetTriggered(f'识别到{label(BATTLE_STATES, kind)}，转交战斗接管。',
+                                      {'kind': 'battle_popup', 'chapter': self.expected_identity[0]})
+            return
+        self.preview(field)
+        if self.battle_mode:
+            return
+        evidence = {'kind': 'battle_popup', 'chapter': self.expected_identity[0]}
+        message = '画面出现战斗准备弹窗，交由执行层接管这场战斗。'
+        if battle.ex_stage(field) and not self.accept_ex_entry:
+            self.popup_handling = True
+            try:
+                origin = self.win.client_origin()
+                self.win.handler.mouse_click(origin[0] + 1155, origin[1] + 521)
+                self.pause(1.2)
+                if goto.battle_popup_score(self.win.client()) > .8:
+                    raise RuntimeError('EX 关卡弹窗未能关闭，不再重试。')
+            finally:
+                self.popup_handling = False
+            evidence['kind'] = 'ex_stage_skipped'
+            message = '画面出现 EX 关卡弹窗：仅关闭，不接管该关卡。'
+        raise TargetTriggered(message, evidence)
 
-        consecutive_lost = 0
-        off_mesh_recoveries = 0
-        obs_fresh = True
-        for round_idx in range(1, max_rounds + 1):
+    def identity(self, field):
+        """逐帧闸门：查战斗弹窗、阻塞章节字形与收集品，不在普通地图重读章节身份。
+
+        每个手势、每次观测以及共享移动闭环都调用它，所以必须便宜。章节与难度只在会话开始
+        （start 的 verify_identity）核对一次：逐帧重读章节号不会带来新信息，而弹窗与收集品提示
+        漏一帧就可能把落点点进战斗或踩掉一次拾取机会。
+        """
+        if not self.battle_mode:
+            overlay = overlay_anchor(field)
+            if overlay is not None:
+                self.preview(field)
+                raise TargetTriggered('章节完成或探索解锁浮层阻塞地图，禁止发送野外操作。', overlay)
+        self.popup(field)
+        self.check_collectible(field)
+
+    def tap_verified_ui(self, point, validator):
+        """对已连续核验的地图任务控件单次点击，并在实际输入前重新核验最新画面。
+
+        保留普通identity的章节浮层、战斗和收集品保护；此入口不能绕过阻塞界面。
+        校验器只在同步点击期间有效，失败及异常均清除，不刷新任何真实进展计时器。
+        """
+        if (self.battle_mode or self.popup_handling or self.chapter_overlay_validator is not None
+                or self.ui_validator is not None):
+            raise WindowChanged('其他界面处理仍在进行，不能点击地图任务控件。')
+        self.ui_validator = validator
+        try:
+            return self.tap(point)
+        finally:
+            self.ui_validator = None
+
+    def tap_chapter_overlay(self, point, validator):
+        """仅为独立核验的章节浮层提供一次按钮点击，最后一帧仍须通过相同证据核对。
+
+        不开启battle_mode或popup_handling；停止、焦点、几何、战斗弹窗与输入预算保持有效。
+        validator只在本次同步调用中生效，失败或异常均清除，不能让后续地图手势绕过浮层检查。
+        """
+        if self.battle_mode or self.popup_handling or self.chapter_overlay_validator is not None:
+            raise WindowChanged('其他界面处理仍在进行，不能接管章节浮层。')
+        self.chapter_overlay_validator = validator
+        try:
+            return self.tap(point)
+        finally:
+            self.chapter_overlay_validator = None
+
+    def next_chapter(self):
+        """持续模式每轮确认是否已换章，确认后由外层重新载入资源与坐标模型。
+
+        仅接受普通难度向后换章；读不到标识不猜测，交给既有观测与时限处理。
+        该检查不在每个鼠标手势执行，避免正常导航重复 OCR。
+        """
+        current = chapter_identity(self.win.client(), self.owner.chapter_ocr)
+        if current is not None and current[1] == self.expected_identity[1] and current[0] > self.expected_identity[0]:
+            return current[0]
+        return None
+
+    def verify_identity(self, field):
+        """核对章节、难度与弹窗；弹窗交给既定接管策略，普通地图身份须完全匹配。
+
+        只在会话开始时调用：读到别的章节／难度或读不到时抛 WindowChanged，禁止后续输入。
+        """
+        self.popup(field)
+        current = chapter_identity(field, self.owner.chapter_ocr)
+        if current != self.expected_identity:
+            raise WindowChanged(f'主线章节或难度无法确认／已变化：预期 {self.expected_identity}，读到 {current}。')
+
+    def check_collectible(self, field):
+        """收集品任务见到橙色倒三角即停；不追加拾取或微调点击。"""
+        if not self.collectible_mode and self.request['purpose'] != 'collectible':
+            return
+        indicator = collectible_indicator(field)
+        if indicator is not None:
+            self.preview(field)
+            raise TargetTriggered('已发现收集品提示，停止并交人工拾取。', indicator)
+
+    def preview(self, field):
+        """发布任务预览并保留最新证据；截图不代表战斗或拾取完成。"""
+        from module.campaign.navigation.evidence import write_image
+        self.folder.mkdir(parents=True, exist_ok=True)
+        write_image(self.folder / 'last_field.png', field)
+        publish_preview_frame(np.ascontiguousarray(field[:, :, ::-1]), interval=0,
+                              source=self.owner.campaign_source(self.owner.last_snapshot))
+
+    def observe_evidence(self, field):
+        """将现有截图补到上一手势的证据中，不增加截图次数或影响输入判定。"""
+        if self.evidence is not None:
+            self.evidence.observed(field)
+
+    def record_evidence(self, event, field, **details):
+        """记录目标、备战或定位的关键新证据；详细截图仅保留在有界本机诊断目录。"""
+        if self.evidence is not None:
+            self.evidence.record(event, field, identity=self.expected_identity, **details)
+
+    def emit(self, **values):
+        """将共享闭环的进度写入任务日志，电梯和移动结果仍由执行层回写状态。
+
+        一次回调一行：字段翻译见 describe_move，前面带上这个目标已经操作过多少次，
+        好让日志能直接读出「这一步花了几次操作」。
+        """
+        logger.info(f'主线移动（本目标第 {self.target_inputs} 次操作）：{describe_move(values)}')
+
+    def remember_scene(self, field):
+        """移动反馈帧也累积敌人与封锁，下一步 A* 不沿用移动前的过期切开图。"""
+        snapshot = self.owner.observer.observe(field, self.expected_identity, time.time())
+        self.owner.last_snapshot = snapshot
+        self.owner.state.update(snapshot, advance=False)
+        if self.owner.cut.update(self.owner.state.blocking()):
+            logger.info('移动期间光幕状态变化，已更新阻断路网。')
+        return snapshot
+
+    def await_field(self):
+        """等到画面确实可以操作野外再发输入，返回那一帧。
+
+        点「进入战斗」之后的过场、以及结算回野外前的加载，都会有短暂「不是野外」的画面；在那些帧上
+        点地图控件会被动画吃掉，展开随即失败、任务按窗口异常停下。所以野外动作之前先确认画面：
+        弹窗、战斗中、结算与可跳过剧情由身份闸门交给执行层，认不出（加载、黑屏等）就在这里等，
+        等到超过 FIELD_WAIT_LIMIT 秒仍不是野外才按画面异常停下交人工（不再发任何输入）。
+        """
+        watch = Stopwatch()
+        while 1:
+            field = self.win.client()
+            self.identity(field)
+            if self.field_ready(field):
+                return field
+            if watch.seconds >= FIELD_WAIT_LIMIT:
+                raise WindowChanged(f'画面已经 {watch} 不是主线野外，等不到能操作的地图，交人工。')
+            self.pause(FIELD_POLL_SECONDS)
+
+    def field_ready(self, field):
+        """画面是否可以操作野外：小地图控件在（紧凑或关闭态），或展开地图面板开着。
+
+        只用现成的地图外观判据，不额外识别模板：要的就是「这里有地图控件可点」这一条。
+        """
+        return bool(battle.field_visible(field) or self.owner.minimap_expanded(field))
+
+    def observe(self):
+        """优先复用未发生手势的有效小队定位，否则回正并展开定位，失败时有限换视野重试。
+
+        每次尝试的失败原因与量化指标由观察器的告警给出，这里只在成功时补一行：接受了哪一次尝试、
+        道路重合度与小队坐标是多少、整段展开与定位花了多久——这一段的耗时是移动闭环的主要开销。
+        成功那一帧上认出的敌人会一并并进运行状态（见 absorb_expanded）。
+        上一次被接受的定位之后没有再发过手势时，这一拍要的坐标与上次完全相同，直接复用而不展开面板
+        （见 reusable_report）：navigate 每走一步都会调用这里，而两步之间只有中间那次点击会改变画面。
+        """
+        self.check()
+        watch = Stopwatch()
+        field = self.await_field()
+        self.remember_scene(field)
+        cached = self.reusable_report()
+        if cached is not None:
+            source = '紧凑小地图' if cached.get('minimap_mode') == 'compact' else '展开地图'
+            logger.info(f"复用已确认的{source}定位：小队位置 {points_text(cached['position'])}，"
+                        f"缓存后无新增手势，跳过展开与配准，耗时 {watch}")
+            return cached
+        goto.map_open(self.win, reset=True)
+        error = None
+        for attempt in range(LOCALIZE_RETRIES + 1):
+            if attempt:
+                logger.info(f'展开地图定位未通过，平移视野后重试（{attempt}/{LOCALIZE_RETRIES}）。')
+                self.pan_expanded(PAN_DIRECTIONS[(attempt - 1) % len(PAN_DIRECTIONS)])
+            panel = self.win.capture()
+            self.index += 1
+            try:
+                report = self.localizer.locate(panel, f'observe_{self.index:03}')
+            except (RuntimeError, ValueError) as exc:
+                error = exc
+                continue
             self.check()
-            if obs_fresh and obs is not None and obs.accepted and obs.squad_xyz is not None and obs.minimap_mode == 'compact' and obs.field_camera is not None:
-                # 复用刚完成定位与 WorldState 合并的新鲜紧凑帧，避免战后/导航/连扫结束立即重复截图观测
-                if self.trace.last_field is not None:
-                    self.raise_if_nonfield(self.trace.last_field)
-                obs_fresh = False
+            if np.mean(terrain(panel) != terrain(self.win.capture())) > .03:
+                raise RuntimeError('定位期间道路还在变，不能用这次位置。')
+            report['enemy_markers'] = goto.normal_enemy_markers(panel, np.asarray(report['roi_to_map']))
+            logger.info(f"展开地图定位成功：第 {attempt + 1} 次尝试，小队位置 {points_text(report['position'])}，"
+                        f"道路重合度 {float(report['road_iou']):.3f}，"
+                        f"面板上有 {len(report['enemy_markers'])} 个敌人标记，耗时 {watch}")
+            self.absorb_expanded(panel, report)
+            self.localized_report = {'report': report, 'gestures': self.gestures}
+            self.remember_registration(report['position'], report.get('roi_to_map'),
+                                       list(panel.shape[1::-1]))
+            return report
+        logger.warning(f'展开地图定位连续 {LOCALIZE_RETRIES + 1} 次未通过，耗时 {watch}，按定位失败处理。')
+        raise error
+
+    def plan(self, observation, target, enemy_assist=False):
+        """用已确认的小队定位开始镜头规划，紧凑定位不足时仅重试一次完整展开定位。
+
+        紧凑快照只提供底图位置，不冒充展开 ROI 的投影基准。起始镜头不一致或跟踪需要展开
+        校正时，先回正并取得原始展开报告再规划；若小队已移动超过 12 地图像素，交回移动
+        闭环更新起点。窗口、弹窗和输入预算异常不捕获，也不补发清理输入。
+        """
+        try:
+            return super().plan(observation, target, enemy_assist=enemy_assist)
+        except ValueError as exc:
+            if observation.get('minimap_mode') != 'compact':
+                raise
+            logger.info(f'紧凑定位不足以完成镜头规划，按需展开重新定位一次：{exc}')
+        self.localized_report = None
+        updated = self.observe()
+        if np.linalg.norm(np.asarray(updated['position']) - np.asarray(observation['position'])) > 12:
+            raise SquadPositionChanged(observation['position'], updated['position'])
+        return super().plan(updated, target, enemy_assist=enemy_assist)
+
+    def absorb_expanded(self, panel, report):
+        """把展开面板上认出的敌人与看到的区域并进运行状态，只记一行敌人的合并结果。
+
+        展开面板本来就认出了整屏敌人标记，但以前只用它们定位小队、以及微调当前目标：同一屏里其它
+        敌人既没进状态、也没参与选目标，于是「面板上有 8 个敌人标记」的下一轮仍按紧凑小地图里的
+        1 个敌人决策。这里按侦察那一套规则并入（RunState 按距离合并到既有敌人，展开帧只补敌人与
+        已观测区域、不推进决策轮）：越走越准的位置由后续帧刷新，远处敌人提前进入候选。
+        """
+        matrix = np.asarray(report['roi_to_map'], float)
+        height, width = panel.shape[:2]
+        enemies = self.panel_enemies(panel, matrix)
+        changes = self.owner.state.update(dict(
+            localization='accepted', roi_to_map=matrix.tolist(), coverage_size=[width, height],
+            minimap={'mode': 'expanded', 'size': [width, height]}, enemies=enemies), advance=False)
+        detail = describe_changes({key: value for key, value in changes.items()
+                                   if key.startswith('enemies_')})
+        if detail:
+            logger.info(f'展开地图敌人状态更新：{detail}')
+
+    def panel_enemies(self, panel, matrix):
+        """把面板上的敌人标记按本帧配准投到底图，返回可直接并进状态的记录（含类型与置信度）。"""
+        _, markers = self.owner.observer.minimap_markers(panel)
+        positions = project_centers([item['position'] for item in markers], np.asarray(matrix, float))
+        size = self.owner.state.size
+        return [dict(item, position=position) for item, position in zip(markers, positions)
+                if 0 <= position[0] < size[0] and 0 <= position[1] < size[1]]
+
+    def move(self, click):
+        """只发送有限、有效的客户区地面落点，窗口代理负责最终校验与扣预算。"""
+        click = np.asarray(click, float)
+        if click.shape != (2,) or not np.isfinite(click).all() or not (0 <= click[0] < 1776 and 0 <= click[1] < 999):
+            raise ValueError('点击位置越界或不是有效坐标。')
+        self.check()
+        self.check_collectible(self.win.client())
+        origin = self.win.client_origin()
+        self.win.handler.mouse_click(origin[0] + round(click[0]), origin[1] + round(click[1]))
+
+    def pause(self, seconds):
+        """短间隔等待持续检查取消、焦点与几何，不依赖原型的全局活动窗口。"""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.check()
+            time.sleep(min(.1, max(0, deadline - time.monotonic())))
+
+    def wait_stopped(self):
+        """等待小队标记与地图道路停稳；这是移动闭环里占比最大的等待，单独记一行耗时。
+
+        停稳判据与采样轮数沿用共享实现（见 camera_navigation.wait_for_squad），这里只补日志：
+        没有这一行时，一步移动的耗时只能从相邻两行日志的时间戳里反推。
+        """
+        watch = Stopwatch()
+        super().wait_stopped()
+        logger.info(f'停稳等待结束（小队标记与道路都已稳定），耗时 {watch}')
+
+    def snapshot(self, expanded=False, keep_expanded=False):
+        """取得一拍业务观测；定位失败时有限重试，展开默认收起，也可留给紧接着的侦察。
+
+        战斗结束后的第一帧允许沿用战斗前的小队坐标（见 reuse_reason）；此外小队只在收到点击时才
+        移动、镜头只在收到拖动时才平移，所以上一次被接受的定位之后没有再发过手势时同样直接沿用：
+        紧凑面板配准没过线时重新展开大地图只会得到同一个坐标，白花一次开合与几秒配准。
+        每帧都打一行观测摘要（见 describe_snapshot）与这一段耗时：推图的等待绝大部分花在这里。
+        keep_expanded 仅用于 expanded=True 后直接衔接侦察；调用方负责正常结束时收起。
+        已经展开的定位重试保留面板，不再强制开合回正。可信紧凑帧可交给移动入口复用小队位置。
+        展开时只用无新增手势的已确认小队坐标约束本帧圆环；失败后小幅拖动再识别一次，
+        仍失败则停止，不能只复用小队坐标而把尚未定位的敌人当成不存在。
+        """
+        if keep_expanded and not expanded:
+            raise ValueError('保留展开面板要求 expanded=True。')
+        self.check()
+        watch = Stopwatch()
+        self.await_field()
+        expected = self.stationary_squad() if expanded else None
+        options = {'expected_squad': expected} if expected is not None else {}
+        self.win.reset_minimap(expanded=expanded, reset=expanded)
+        field = self.win.client()
+        self.identity(field)
+        snapshot = self.owner.observer.observe(field, self.expected_identity, time.time(), **options)
+        if expanded and snapshot.get('localization') != 'accepted':
+            logger.info(f'展开地图定位未通过：小幅平移 {EXPANDED_RETRY_PIXELS:.0f} 客户区像素后重试（1/1）。')
+            self.win.capture()
+            self.pan_expanded((1., 0.), distance=EXPANDED_RETRY_PIXELS)
+            field = self.win.client()
+            self.identity(field)
+            snapshot = self.owner.observer.observe(field, self.expected_identity, time.time(), **options)
+            if snapshot.get('localization') != 'accepted':
+                self.owner.last_snapshot = snapshot
+                self.preview(field)
+                raise RuntimeError('展开地图小幅平移重试后仍未定位成功；停止目标选择并请求人工复核。')
+        elif not located(snapshot):
+            why = self.reuse_reason()
+            snapshot = (self.reuse_registration(snapshot, why) if why is not None
+                        else self.retry_localization(snapshot, expanded=expanded, keep_expanded=keep_expanded))
+        if snapshot.get('localization') == 'accepted':
+            if snapshot.get('anchor_error') is not None:
+                logger.info(f"展开地图小队约束定位通过：小队偏差 {snapshot['anchor_error']:.1f} 地图像素，"
+                            f"道路重合度 {snapshot['road_iou']:.3f}，已定位敌人 {len(snapshot['enemies'])} 个。")
+            # 只记刚配准成功的坐标：沿用帧的坐标本来就是这个记录，不需要再写一遍。
+            self.remember_registration(snapshot['squad'], snapshot.get('roi_to_map'),
+                                       snapshot.get('coverage_size'))
+            self.remember_navigation(snapshot)
+        self.owner.last_snapshot = snapshot
+        if expanded and not keep_expanded:
+            self.win.reset_minimap(expanded=False, reset=False)
+        logger.info(f'观测完成：{describe_snapshot(snapshot)}，耗时 {watch}')
+        return snapshot
+
+    def battle_step(self, close_entry=False):
+        """战斗接管的一步：截一帧，按优先级最多点一个按钮，返回识别结果交给执行层决策。
+
+        优先级与点法照仓库里已经跑熟的战斗循环（module/daemon/semi_combat.py、module/event/challenge.py）：
+        准备弹窗（关掉／快速战斗／进入战斗）、结算及升级附加页（点继续）、剧情（点 SKIP）、
+        战斗中（关着才点 AUTO）；
+        每一拍只点一个按钮，认不出画面就什么都不点——加载与过场本来就没有按钮，硬猜只会点错。
+        每个按钮有自己的最短点击间隔（ENTRY_TAP_INTERVAL / SETTLE_TAP_INTERVAL / AUTO_TAP_INTERVAL），
+        一次点击没生效时后续几拍不再重复点同一个按钮。
+        战败不在这里点：重打还是返回要按重试次数决定，属于执行层的策略（见 CampaignExecutor.battle）。
+        close_entry 用于战败返回之后：再看到准备弹窗只能关掉，不能又进一次战斗。
+        胜利与升级附加页均只点击本帧已通过门限的 END_FIGHTING 提示；标题先出现而提示
+        尚未可见时只返回胜利状态，不发送画面中央点击。
+        战前、战后剧情只点击本帧通过门限的 SKIP；沿用 1 秒点击间隔与输入安全闸门。
+        每次点击的日志都带上当次识别分数与颜色判据的实际读数，便于对着现场截图复盘误判。
+        """
+        self.check()
+        field = self.win.client()
+        state = battle.battle_state(field)
+        # 继续与跳过在输入前复核分数，其余判据由状态识别提供；日志缺项显示为「—」。
+        kind, scores = state['state'], state.get('scores')
+        quick = battle.value_text(state.get('quick_ratio'))
+        if kind not in ('battle', 'unknown', 'story'):
+            # 一场战斗从准备弹窗开始；战败重打的下一场没有弹窗，所以结算与回野外也要重置额度。
+            # 剧情或加载不能证明新一场战斗开始，不能恢复 AUTO 切换额度。
+            self.auto_taps, self.auto_off_frames, self.auto_skip_logged = 0, 0, False
+        if kind == 'entry':
+            validator = getattr(self, 'entry_validator', None)
+            if not close_entry and validator is not None and not validator(field):
+                return state
+            if close_entry:
+                if self.tap(ENTRY_CLOSE_POINT, SETTLE_TAP_INTERVAL):
+                    logger.info(f"战斗弹窗再次出现（弹窗按钮命中度 {battle.score_text(scores, 'entry')}，"
+                                f"按钮橙色占比 {quick}）：已点击关闭，等待返回野外。")
+            elif state['quick']:
+                if self.tap(QUICK_BATTLE_POINT, ENTRY_TAP_INTERVAL):
+                    logger.info(f"快速战斗可用：已点击快速战斗（弹窗按钮命中度 {battle.score_text(scores, 'entry')}，"
+                                f"按钮橙色占比 {quick}）。")
+            elif self.tap(ENTER_BATTLE_POINT, ENTRY_TAP_INTERVAL):
+                logger.info(f"快速战斗不可用：已点击进入战斗（弹窗按钮命中度 {battle.score_text(scores, 'entry')}，"
+                            f"按钮橙色占比 {quick}）。")
+        elif kind == 'battle':
+            if not state.get('auto', True):
+                self.handle_auto(state)
+        elif (kind == 'story' and state.get('skip_point') is not None
+              and (scores or {}).get('story_skip', 0.) >= battle.STORY_SKIP_THRESHOLD):
+            point = tuple(state['skip_point'])
+            if self.tap(point, SETTLE_TAP_INTERVAL):
+                logger.info(f"战斗剧情：已点击 SKIP（命中度 {battle.score_text(scores, 'story_skip')}，"
+                            f"客户区落点 {points_text(point)}）。")
+        elif (kind in ('victory', 'continue') and state.get('continue_point') is not None
+              and (scores or {}).get('continue', 0.) >= battle.CONTINUE_THRESHOLD):
+            point = tuple(state['continue_point'])
+            if self.tap(point, SETTLE_TAP_INTERVAL):
+                logger.info(f"战斗结算：{label(BATTLE_STATES, kind)}，已点击 END_FIGHTING 提示"
+                            f"（命中度 {battle.score_text(scores, 'continue')}，客户区落点 {points_text(point)}）。")
+        return state
+
+    def handle_auto(self, state):
+        """战斗中把自动射击打开：连续多帧都读成关闭外观才点；点了仍读成关闭再按一次 TAB，之后不再切换。
+
+        AUTO 的开与关是同一个按钮，误判一次就等于把开着的自动射击关掉。实机日志里出现过相反方向的
+        问题：一整场战斗提示了四次「自动射击未开启」、也就连点了四次 AUTO，而现场观察这个开关一直开着。
+        所以判据读数不够硬时宁可不动它：先要求连续 AUTO_CONFIRM_FRAMES 帧都是关闭外观，点过一次之后
+        即使再读成关闭也只告警；点击还要过 AUTO_TAP_INTERVAL，避免同一秒里补第二下。
+        按钮没被可靠定位（auto_score 低于阈值）时 battle_state 已按未开启返回，这里的告警会把定位框、
+        模板分与橙色占比一起打出来，便于判断是「按钮是灰的」还是「根本没定位到」。
+        """
+        ratio = battle.value_text(state.get('auto_ratio'))
+        if state.get('auto', True):
+            self.auto_off_frames = 0
+            return
+        self.auto_off_frames += 1
+        box = state.get('auto_box')
+        detail = (f"AUTO 按钮模板 {battle.value_text(state.get('auto_score'))}，"
+                  f"框内橙色占比 {ratio}" + (f"，定位框 {box}" if box else ''))
+        if self.auto_taps == 1 and self.auto_off_frames >= AUTO_CONFIRM_FRAMES \
+                and time.monotonic()-self.tap_times.get(AUTO_POINT, 0.) >= AUTO_TAP_INTERVAL:
+            press = getattr(self.win.handler, 'press_key', None)
+            if press is not None:
+                self.check()
+                press(AUTO_HOTKEY)
+                self.auto_taps += 1
+                logger.info(f'点 AUTO 后仍连续 {self.auto_off_frames} 帧读成关闭（{detail}）：'
+                            f'点击可能没落地，改按游戏快捷键 {AUTO_HOTKEY.upper()} 打开一次。')
+                return
+        if self.auto_taps:
+            if not self.auto_skip_logged and self.auto_taps > 1:
+                self.auto_skip_logged = True
+                logger.warning(f'AUTO 状态仍为未开启（{detail}）；本场点击和快捷键各试过一次，禁止重复切换。')
+            return
+        if self.auto_off_frames < AUTO_CONFIRM_FRAMES:
+            logger.info(f'AUTO 状态待确认（{detail}），连续关闭帧数 '
+                        f'{self.auto_off_frames}/{AUTO_CONFIRM_FRAMES}，暂不点击。')
+            return
+        if not self.tap(AUTO_POINT, AUTO_TAP_INTERVAL):
+            return
+        self.auto_taps += 1
+        # 点过之后重新数关闭帧：点击后的关闭读数才说明这一下没生效。
+        self.auto_off_frames = 0
+        logger.info(f'AUTO 关闭状态已确认（连续 {AUTO_CONFIRM_FRAMES} 帧，{detail}），已发送开启点击。')
+
+    def tap(self, point, interval=0.):
+        """按客户区坐标点一次界面按钮：与移动落点共用同一套校验、闸门与预算。
+
+        interval 是这一点自己的最短点击间隔（秒），与仓库 appear_then_click 的 interval 同义：
+        间隔内的重复点击直接丢掉并返回 False，真的点了返回 True。战斗接管的按钮都靠它防连点——
+        点击没生效时（面板动画中、被过场吃掉）下一轮只是再点一次，而不是每拍补一下。
+        """
+        key = tuple(point)
+        now = time.monotonic()
+        if interval and now - self.tap_times.get(key, 0.) < interval:
+            return False
+        self.tap_times[key] = now
+        self.move(point)
+        return True
+
+    def remember_registration(self, squad, roi_to_map, coverage_size):
+        """记下刚被接受的小队坐标与它的配准矩阵，供之后没再发过手势的帧直接沿用。
+
+        squad / roi_to_map / coverage_size 必须来自同一帧、同一个面板的配准结果：沿用时会整组套用，
+        坐标系不配套会把「本帧看过哪里」算到别处（见 run_state.panel_quad）。
+        同时记下当时的手势计数——小队只在收到点击时才移动、镜头只在收到拖动时才平移，
+        所以「之后没再发过手势」等价于「这份坐标一定还成立」（见 reuse_reason）。
+        新定位同时结束战前坐标的临时复用许可，使战后重新确认的位置可用于展开约束。
+        """
+        self.last_registration = dict(squad=list(squad), roi_to_map=roi_to_map,
+                                      coverage_size=coverage_size, gestures=self.gestures)
+        self.reuse_squad = False
+
+    def stationary_squad(self):
+        """返回可用于约束展开配准的小队坐标；定位后发生过手势或战斗时不给旧坐标。
+
+        只返回底图坐标，不传递紧凑面板矩阵。展开与收起不移动小队，专门的展开图重试和
+        侦察可在本次调用内冻结此坐标；移动前的旧位置及战后未经重新确认的位置不能作为约束。
+        """
+        record = self.last_registration
+        if self.battle_mode or self.reuse_squad or record is None or record['gestures'] != self.gestures:
+            return None
+        position = np.asarray(record['squad'], float)
+        if position.shape != (2,) or not np.isfinite(position).all():
+            return None
+        return position.tolist()
+
+    def reuse_reason(self):
+        """本帧重新配准未被接受时，返回可以沿用上一次定位的原因；不能沿用则返回 None。
+
+        两种情况可以不重新配准：一是战斗刚结束（reuse_squad）——战斗打断了视野与箭头，重新配准
+        往往只差一点没过线，而战斗前后小队不会换位置；二是上一次被接受的定位之后没有再发过任何
+        手势，那么小队与镜头都不可能动过。后一种在小地图配准常年压在门槛下的章节里是常态：
+        重新展开大地图配准只会得到同一个坐标，白花一次开合与几秒配准。
+        返回的原因是给日志看的标识（'battle' / 'unchanged'），不参与判定。
+        """
+        if self.reuse_squad:
+            return 'battle'
+        record = self.last_registration
+        if record is not None and record.get('gestures') == self.gestures:
+            return 'unchanged'
+        return None
+
+    def reuse_registration(self, snapshot, why):
+        """定位未被接受时沿用上一次记下的小队坐标，只补小队位置与配准矩阵。
+
+        沿用帧只提供小队位置（供本拍选目标），本帧的视野与标记不并进运行状态（见 RunState.update）：
+        展开面板与紧凑面板的坐标系不同源，混着用会把封锁与已观测区域算偏。
+        没有记过坐标时原样返回，交给正常重试路径。
+        结算后存在强制位移／传送的关卡（EX 等）不适用这条假设，那种帧的坐标会错一拍，
+        下一次真的需要配准时由 retry_localization 把它兜回来。
+        """
+        self.reuse_squad = False
+        if self.last_registration is None:
+            return snapshot
+        snapshot = dict(snapshot, localization='reused', squad=list(self.last_registration['squad']),
+                        roi_to_map=self.last_registration['roi_to_map'],
+                        coverage_size=self.last_registration['coverage_size'])
+        reason = '战后首次观测允许复用战前定位' if why == 'battle' \
+            else '缓存后无新增手势'
+        logger.warning(f"本帧配准未通过，复用已确认的小队位置 {points_text(snapshot['squad'])}"
+                       f"（依据：{reason}）。")
+        return snapshot
+
+    def remember_navigation(self, snapshot):
+        """将本帧可信紧凑小队定位交给移动入口，只携带底图坐标和同帧普通敌人。
+
+        不携带 roi_to_map：紧凑矩阵不能充当原始展开 ROI 的镜头基准。
+        沿用帧、侦察视口和缺少实际配准分数的快照不建立导航缓存，后续任一手势使缓存失效。
+        """
+        if snapshot.get('localization') != 'accepted' or (snapshot.get('minimap') or {}).get('mode') != 'compact':
+            return
+        position = np.asarray(snapshot.get('squad'), float)
+        iou = snapshot.get('road_iou')
+        if position.shape != (2,) or not np.isfinite(position).all() or iou is None or not np.isfinite(iou):
+            return
+        markers = [list(item['position']) for item in snapshot.get('enemies', []) if item.get('kind') == 'normal']
+        report = dict(position=position.tolist(), position_kind='squad', iou=float(iou),
+                      minimap_mode='compact', enemy_markers=markers)
+        self.localized_report = {'report': report, 'gestures': self.gestures}
+
+    def reusable_report(self):
+        """返回可以直接沿用的小队定位报告；没有成功过、或之后已经发过手势时返回 None。
+
+        展开报告来自原始 ROI，紧凑报告只携带底图位置，不混用投影矩阵。
+        navigate 每一步都会重新观测小队，而两次手势之间画面不会变，复用不会漏掉任何新信息。
+        返回副本，避免调用方改动缓存里的报告。
+        """
+        cached = self.localized_report
+        if cached is None or cached['gestures'] != self.gestures:
+            return None
+        return dict(cached['report'])
+
+    def pan_expanded(self, direction, distance=PAN_PIXELS):
+        """在展开面板里沿客户区方向拖一次换视野；起止点以面板中心对称，拖动经输入闸门发送。
+
+        只平移地图视图，小队本身不动：原本道路证据太少、配准差一点没过线的视野会换成另一段，
+        停稳后由调用方重新截图配准。方向向量是客户区方向（(1, 0) 表示把地图内容向右拖）。
+        distance 是客户区像素长度，定位恢复可使用较小位移；默认保持既有换视野幅度。
+        """
+        left, top, right, bottom = EXPANDED_ROI
+        center = np.array([(left + right) / 2, (top + bottom) / 2])
+        half = np.asarray(direction, float) * distance / 2
+        self.check()
+        base = np.asarray(self.win.client_origin(), float) + center
+        start, end = np.rint(base - half).astype(int), np.rint(base + half).astype(int)
+        self.win.handler.mouse_swipe(tuple(start.tolist()), tuple(end.tolist()))
+        self.pause(PAN_SETTLE_SECONDS)
+
+    def retry_localization(self, snapshot, expanded=False, keep_expanded=False):
+        """定位未被接受时利用展开面板有限重试，返回最后一次快照。
+
+        只在「配准差一点没过线」时管用：展开面板面积是紧凑面板的数倍，道路证据更多，换一段区域
+        往往就能过线。开合与拖动都走输入闸门，退出前收回紧凑地图；重试都在同一拍内完成，
+        不改运行状态也不推进决策拍，全部失败时返回最后一次未接受的快照交给调用方处置。
+        每次尝试都记一行定位状态与耗时：紧凑面板的量化失败指标由观察器告警（同类只打一次），
+        这里给出的是「哪几次、各花了多久」，用来判断重试是否值得继续。
+        expanded 表示调用方已经展开并回正，首轮只取新帧，不再为回正重复开合；
+        keep_expanded 让补视野直接衔接侦察，默认仍在正常返回前收起。异常时不补发输入。
+        """
+        for attempt in range(LOCALIZE_RETRIES):
+            self.check()
+            watch = Stopwatch()
+            if not expanded:
+                goto.map_open(self.win, reset=True)
+                expanded = True
+            elif attempt:
+                self.pan_expanded(PAN_DIRECTIONS[(attempt - 1) % len(PAN_DIRECTIONS)])
+            snapshot = self.owner.observer.observe(self.win.client(), self.expected_identity, time.time())
+            if snapshot['localization'] == 'accepted':
+                logger.info(f"第 {attempt + 1}/{LOCALIZE_RETRIES} 次展开视野重试定位成功："
+                            f"小队位置 {points_text(snapshot['squad'])}，耗时 {watch}")
+                break
+            logger.info(f"第 {attempt + 1}/{LOCALIZE_RETRIES} 次展开视野重试仍未定位成功"
+                        f"（{label(LOCALIZATION, snapshot['localization'])}），耗时 {watch}")
+        else:
+            logger.warning(f'展开视野重试 {LOCALIZE_RETRIES} 次仍未定位成功，返回未通过定位的观测。')
+        if expanded and not keep_expanded:
+            goto.map_close(self.win)
+        return snapshot
+
+    def scout_begin(self):
+        """侦察前确保地图已展开；沿用补视野面板，不为回正额外收起再开。
+
+        小队位置由调用方可信快照提供，侦察用每帧配准定位视口，不要求面板中心就是小队。
+        """
+        self.check()
+        self.scout_squad = self.stationary_squad()
+        goto.map_open(self.win, reset=False)
+
+    def scout_end(self):
+        """侦察结束收回紧凑小地图；移动前由新紧凑帧确认小队，不能沿用拖偏的侦察视口。"""
+        goto.map_close(self.win)
+        self.scout_squad = None
+
+    def scout_locate(self, tag):
+        """配准展开侦察帧；小队可见时使用冻结坐标约束，离屏时仍要求独立道路配准通过。
+
+        初次配准或稳定性检查失败后，仅小幅拖动重试一次；仍失败即停止侦察并抛 RuntimeError，
+        不继续把同一失败视野计为不同侦察屏，也不为未查看的道路格累计目标失败。
+        截图、窗口、取消和输入异常不捕获；不在异常后补发地图收起动作。
+        """
+        options = {'expected_position': self.scout_squad} if self.scout_squad is not None else {}
+        for attempt in range(2):
+            if attempt:
+                self.win.capture()
+                self.pan_expanded((1., 0.), distance=EXPANDED_RETRY_PIXELS)
+            panel = self.win.capture()
+            try:
+                report = self.localizer.locate(panel, tag, require_player=False, **options)
+            except (RuntimeError, ValueError) as exc:
+                reason = str(exc)
             else:
-                field = self.capture_field()
-                self.raise_if_nonfield(field)
-                obs = self.observe(field, use_warm_start=True)
-                if not obs.accepted or obs.squad_xyz is None:
-                    obs = ensure_localized_frame(self)
-                if obs is None or not obs.accepted or obs.squad_xyz is None:
-                    consecutive_lost += 1
-                    if consecutive_lost >= 3:
-                        return 'lost'
-                    continue
-                consecutive_lost = 0
-                self.merge_observation(obs, publish=False)
+                if np.mean(terrain(panel) != terrain(self.win.capture())) <= .03:
+                    return panel, report
+                reason = '道路画面尚未稳定'
+            if not attempt:
+                logger.info(f'侦察定位未通过：{reason}；小幅平移 '
+                            f'{EXPANDED_RETRY_PIXELS:.0f} 客户区像素后重试（1/1）。')
+        raise RuntimeError(f'侦察小幅平移重试后仍未定位成功：{reason}；停止侦察和目标选择。')
 
-            action = self.planner.plan(obs.squad_xyz)
-            self.last_action = action
-            self.publish_webui(obs, action)
-            logger.info(
-                f'第 {round_idx} 轮决策：{action.kind} / {action.label}（{label(GOAL_REASONS, action.reason)}）'
-                f' | {self.state.summary_text()}'
-            )
+    def scout_view(self, point, tag):
+        """把展开地图拖向 point（底图坐标），沿途可信帧均记录敌人与覆盖；返回是否记录过可信帧。
 
-            if action.kind == 'done':
-                return 'done'
-            if action.kind == 'none':
-                if action.reason == 'squad_off_mesh' and off_mesh_recoveries < 2:
-                    off_mesh_recoveries += 1
-                    logger.warning(
-                        f'小队起点严重离网，尝试展开大地图重定位（第 {off_mesh_recoveries}/2 次）。'
-                    )
-                    self.clear_active_action()
-                    self.observer.reset_tracking()
-                    obs = ensure_localized_frame(self, prefer_expanded=True)
-                    if obs is not None and obs.accepted and obs.squad_xyz is not None:
-                        self.merge_observation(obs)
-                        obs_fresh = obs.minimap_mode == 'compact' and obs.field_camera is not None
-                    continue
-                return 'lost' if action.reason == 'squad_off_mesh' else 'stalled'
-            off_mesh_recoveries = 0
+        拖动是闭环的：每拖一次都重新配准，用实测视野换算剩余偏移，所以拖动有惯性或比例不准都能收敛；
+        落点所在整格已经进入视野就停止，不必强求居中。地图边缘拖不动时最多拖 SCOUT_DRAGS 次，
+        落点没进视野由调用方记冷却；后续配准失败不会丢掉途中已记录的观测。
+        拖动经输入代理发送，与移动输入同样先核对窗口、章节与预算。
+        """
+        located = self.scout_locate(tag)
+        recorded = False
+        for attempt in range(SCOUT_DRAGS + 1):
+            self.absorb_view(*located)
+            recorded = True
+            if self.owner.state.is_observed(point) or attempt == SCOUT_DRAGS:
+                return True
+            panel, report = located
+            height, width = panel.shape[:2]
+            center = np.array([width / 2, height / 2])
+            offset = center - project(np.linalg.inv(np.asarray(report['roi_to_map'], float)), point)
+            length = float(np.linalg.norm(offset))
+            if length <= SCOUT_CENTER_TOLERANCE:
+                break
+            # 地图内容跟手移动：从 center - v/2 拖到 center + v/2，落点正好挪到面板中心。
+            offset *= min(1., SCOUT_DRAG_MAX / length)
+            self.check()
+            base = np.asarray(self.win.client_origin(), float) + EXPANDED_ROI[:2] + center
+            start, end = np.rint(base - offset / 2).astype(int), np.rint(base + offset / 2).astype(int)
+            self.win.handler.mouse_swipe(tuple(start.tolist()), tuple(end.tolist()))
+            self.pause(SCOUT_SETTLE_SECONDS)
+            located = self.scout_locate(f'{tag}_{attempt + 1}')
+        return recorded
 
-            prev_obs = obs
-            if action.kind == 'enemy':
-                obs = engage_enemy(self, self.navigator, action, obs)
-            elif action.kind == 'trigger':
-                obs = activate_trigger(self, self.navigator, action, obs)
-            elif action.kind == 'collectible':
-                obs = collect_item(self, self.navigator, action, obs)
-            elif action.kind == 'inspect':
-                obs = inspect_portal(self, self.navigator, action, obs)
-            elif action.kind == 'scout':
-                obs = scout_target(self, action, obs)
-            elif action.kind == 'advance' and action.path is not None:
-                outcome = self.navigator.move_along_path(action.path, obs, arrival_tol=4.5, max_steps=4)
-                obs = outcome.observation or obs
-                if outcome.status == 'triggered_battle':
-                    obs = finish_battle_takeover(self, fail_message='推进途中遇敌战败达到上限。')
+    def absorb_view(self, panel, report):
+        """侦察这一屏的敌人与已看区域并进运行状态。
 
-            obs_fresh = (
-                obs is not None
-                and obs is not prev_obs
-                and obs.accepted
-                and obs.squad_xyz is not None
-                and obs.minimap_mode == 'compact'
-                and obs.field_camera is not None
-                and (time.time() - obs.captured_at) <= 3.0
-            )
-            self.clear_active_action()
+        这一屏只有视野配准、没有小队位置，所以按展开帧并入（不动封锁），也不推进决策拍。
+        敌人标记识别与投影与 observe 共用 panel_enemies，便于与其它帧的同一只敌人合并。
+        """
+        matrix = np.asarray(report['roi_to_map'], float)
+        height, width = panel.shape[:2]
+        enemies = self.panel_enemies(panel, matrix)
+        changes = self.owner.state.update(dict(
+            localization='accepted', roi_to_map=matrix.tolist(), coverage_size=[width, height],
+            minimap={'mode': 'expanded', 'size': [width, height]}, enemies=enemies), advance=False)
+        detail = describe_changes(changes) or '无新增敌人或观测区域'
+        logger.info(f"侦察帧配准位置 {points_text(report['position'])}：检测敌人 {len(enemies)} 个，{detail}")
+        self.preview(self.win.client())
 
-        return 'stalled'
+    def close(self):
+        """始终释放已按下鼠标，不关闭调度器 Device，也不在失焦或取消后点控件。"""
+        try:
+            if self.raw_handler is not None:
+                self.raw_handler.mouse_up()
+        finally:
+            self.win.close()

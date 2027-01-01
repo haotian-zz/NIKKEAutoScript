@@ -50,6 +50,7 @@ class ShopBase(UI):
         # 确保进入指定商店页面
         logger.hr(f'{check.name.split("_")[:1][0]} SHOP', 2)
         confirm_timer = Timer(2, 3).start()
+        click_timer = Timer(0.3)
         while 1:
             if skip_first_screenshot:
                 skip_first_screenshot = False
@@ -64,7 +65,8 @@ class ShopBase(UI):
                 raise ShiftyShopReplaced
 
             # 点击进入商店按钮
-            if self.appear_then_click(button, offset=(5, 5), interval=5):
+            if click_timer.reached() and self.appear_then_click(button, offset=(5, 5), interval=5):
+                click_timer.reset()
                 confirm_timer.reset()
                 continue
 
@@ -74,6 +76,7 @@ class ShopBase(UI):
         """
         self.device.click_record_clear()
         _confirm_timer = Timer(1, 2).start()
+        click_timer = Timer(0.3)
         max_clicks = 0
         while 1:
             if skip_first_screenshot:
@@ -90,16 +93,23 @@ class ShopBase(UI):
                 raise NotEnoughMoneyError
 
             # 检查是否达到最大购买数量
-            if max_clicks < 2 and self.appear_then_click(MAX, offset=30, threshold=0.9, interval=0.5):
+            if (
+                click_timer.reached()
+                and max_clicks < 3
+                and self.appear_then_click(MAX, offset=30, threshold=0.9, interval=1)
+            ):
                 max_clicks += 1
+                self.device.sleep(0.3)
+                click_timer.reset()
                 continue
 
             # 点击确认购买按钮
-            if max_clicks >= 2 and self.appear_then_click(BUY, offset=(30, 30), interval=3, static=False):
+            if click_timer.reached() and self.appear_then_click(BUY, offset=(30, 30), interval=3, static=False):
+                click_timer.reset()
                 continue
 
             # 处理奖励领取
-            if self.handle_reward(1):
+            if click_timer.reached() and self.handle_reward(1):
                 skip_first_screenshot = True
                 while 1:
                     if skip_first_screenshot:
@@ -146,6 +156,8 @@ class ShopBase(UI):
                     except NotEnoughMoneyError:
                         # 余额不足只跳过当前商品，避免中断后续商品（含免费商品）的购买
                         logger.warning(f'Not enough money to buy {products.first_or_none().name}, skip')
+                        from module.execution.context import report
+                        report('skipped', f'{products.first_or_none().name}：货币不足，已跳过')
                         products = products.delete([products.first_or_none()])
                         logger.attr('PENDING PRODUCT LIST', [i.name for i in products])
                         self.ensure_back(SHOP_CHECK)
@@ -165,8 +177,6 @@ class ShopBase(UI):
                         if check_price and not self.check_product_price(product):
                             skip_first_screenshot = True
                             self.device.image = mask_area(self.device.image, product.button)
-                            # 立即匹配遮蔽后的截图，避免新截图导致反复选中同一个价格不符的商品
-                            self.interval_timer[product.name].clear()
                             continue
                         if click_timer.reached():
                             self.device.click(product)

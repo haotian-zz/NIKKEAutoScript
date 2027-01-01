@@ -7,6 +7,7 @@ from typing import List, Optional, Tuple
 import cv2
 import numpy as np
 
+from module.execution.context import report
 from module.base.timer import Timer
 from module.base.utils import crop, load_image, point2str
 from module.config.utils import server_timezone
@@ -18,9 +19,18 @@ from module.interception.data import (
 )
 from module.logger import logger
 from module.ocr.models import OCR_MODEL
+from module.ocr.ocr import Ocr
 from module.simulation_room.assets import AUTO_BURST, AUTO_SHOOT, END_FIGHTING, PAUSE
-from module.ui.assets import FIGHT_QUICKLY_FIGHT, FIGHT_QUICKLY_MAX, FIGHT_QUICKLY_MIN
-from module.ui.page import page_interception
+from module.ui.assets import (
+    ARK_CHECK_UNDERGROUND,
+    ARK_GOTO_INTERCEPTION,
+    FIGHT_QUICKLY_FIGHT,
+    FIGHT_QUICKLY_MAX,
+    FIGHT_QUICKLY_MIN,
+    INTERCEPTION_CHECK,
+    SPECIAL_INTERCEPTION_CHECK,
+)
+from module.ui.page import page_ark
 from module.ui.ui import UI
 from module.warehouse_stats.assets import CUSTOM_MODULE_TEMPLATE, ITEM_NUM_PREFIX
 from module.warehouse_stats.warehouse_stats import WarehouseStats
@@ -108,6 +118,7 @@ class Interception(UI):
 
     def _run(self, skip_first_screenshot=True):
         boss = self.get_current_boss()
+        entry_timeout = Timer(30, count=30).start()
         while 1:
             if skip_first_screenshot:
                 skip_first_screenshot = False
@@ -116,6 +127,16 @@ class Interception(UI):
 
             if self.appear(ABNORMAL_INTERCEPTION_CHECK, offset=(10, 30)):
                 break
+
+            if entry_timeout.reached():
+                report('unknown', '异常拦截入口不可用', '请检查解锁进度；未解锁时可选择 Special 模式', retryable=True)
+                logger.warning('Anomaly interception unavailable: check unlock status or select Special mode')
+                return False
+
+            if self.appear(ARK_CHECK_UNDERGROUND, offset=10) and self.appear_then_click(
+                ARK_GOTO_INTERCEPTION, offset=10, interval=3
+            ):
+                continue
 
             if self.appear(self.get_boss_button(boss), offset=10, interval=1):
                 logger.info('Click %s @ CHALLANGE' % point2str(360, 1030))
@@ -133,6 +154,9 @@ class Interception(UI):
                 logger.info('Click %s @ SWITCH' % point2str(580, 960))
                 self.device.click_xy(580, 960)
                 self.device.sleep(0.5)
+                continue
+
+            if self.appear_text_then_click('异常个体拦截战', threshold=0.85, interval=3):
                 continue
 
         self.device.click_record_clear()
@@ -193,6 +217,7 @@ class Interception(UI):
                 continue
 
             if self.config.Interception_QuickBattleOnly and self.appear(BATTLE, threshold=25):
+                report('blocked', '仅快速战斗已开启，但当前无法快速战斗')
                 logger.warning('Quick battle unavailable in quick-battle-only mode, skip battle')
                 return
 
@@ -487,12 +512,115 @@ class Interception(UI):
         if ok:
             logger.info(f'InterceptionStats: record saved, boss={boss}, stone_count={stone_count}, csv={csv_path}')
 
+    def special_opportunities(self):
+        """读取简体中文 720×1280 特殊拦截面板中的剩余免费次数。
+
+        仅接受分母为 3、分子在 0 至 3 内的结果；识别不确定时返回 None，禁止继续入场。
+        """
+        counter = Ocr(
+            [(390, 1190, 700, 1240)],
+            name='SPECIAL_INTERCEPTION_OPPORTUNITIES',
+            model_type=self.config.Optimization_OcrModelType,
+            lang='ch',
+        )
+        text = counter.ocr(self.device.image)['text']
+        match = re.search(r'(?<!\d)([0-3])\s*[/／]\s*3(?!\d)', text)
+        return int(match.group(1)) if match else None
+
+    def special_button_enabled(self, quick):
+        top = 1090 if quick else 1170
+        red, green, blue = np.mean(self.device.image[top:top + 30, 620:660], axis=(0, 1))
+        if red < 160 or red - green < 35 or red - blue < 35:
+            return False
+        area = (375, 1080, 680, 1145) if quick else (375, 1155, 680, 1215)
+        text = Ocr(area, name='SPECIAL_INTERCEPTION_ACTION',
+                   model_type=self.config.Optimization_OcrModelType).ocr(self.device.image)['text']
+        return ('快速战斗' if quick else '进入战斗') in re.sub(r'\s+', '', text)
+
+    def run_special(self):
+        """使用当前特殊目标编队消化免费拦截次数，优先使用已解锁的快速战斗。
+
+        此模式仅支持简体中文 720×1280 界面，不选择异常 Boss 或记录异常石头掉落。
+        入口等待、无法识别次数和战斗总时长均有退出条件；不购买次数或修改编队。
+        """
+        if self.config.Client_Language != 'zh-CN':
+            report('blocked', '特殊目标模式目前仅支持简体中文', '请检查客户端语言配置')
+            logger.warning('Special interception skipped: only the Simplified Chinese layout is supported')
+            return False
+        entry_timeout = Timer(30, count=30).start()
+        while 1:
+            self.device.screenshot()
+            if self.appear(SPECIAL_INTERCEPTION_CHECK, offset=(10, 30)):
+                break
+            if entry_timeout.reached():
+                report('unknown', '特殊目标入口超时', '请检查解锁进度或入口识别', retryable=True)
+                logger.warning('Special interception skipped: target page did not open within 30 seconds')
+                return False
+            if self.appear(ARK_CHECK_UNDERGROUND, offset=10) and self.appear_then_click(
+                ARK_GOTO_INTERCEPTION, offset=10, interval=3
+            ):
+                continue
+            if self.appear_text_then_click('特殊目标拦截战', threshold=0.85, interval=3):
+                continue
+            if self.appear(INTERCEPTION_CHECK, offset=10, interval=3):
+                self.device.click_xy(470, 1160)
+
+        battle_timeout = Timer(720, count=720).start()
+        action_timer = Timer(3)
+        while 1:
+            self.device.screenshot()
+            if battle_timeout.reached():
+                report('failed', '特殊目标战斗流程超时', retryable=True)
+                logger.warning('Special interception stopped: battle flow exceeded 12 minutes')
+                return False
+            if self.appear_then_click(END_FIGHTING, offset=30, interval=2):
+                continue
+            if self.appear_then_click(AUTO_SHOOT, offset=10, threshold=0.9, interval=5):
+                continue
+            if self.appear_then_click(AUTO_BURST, offset=10, threshold=0.9, interval=5):
+                continue
+            if not self.appear(SPECIAL_INTERCEPTION_CHECK, offset=(10, 30)) or not action_timer.reached():
+                continue
+            if self.device.image.shape[:2] != (1280, 720):
+                report('blocked', '特殊目标模式的客户端分辨率不符', '需要 720×1280 客户区')
+                logger.warning('Special interception skipped: unexpected client resolution')
+                return False
+            remaining = self.special_opportunities()
+            if remaining is None:
+                report('unknown', '拦截免费次数未能确认，未继续入场', retryable=True)
+                logger.warning('Special interception skipped: free opportunity counter could not be verified')
+                return False
+            logger.info(f'Special interception free opportunities remaining: {remaining}/3')
+            if remaining == 0:
+                report('success', '特殊目标免费次数已用完（0/3）')
+                return True
+
+            # Require an enabled fill and the correct action label on the verified panel.
+            if self.special_button_enabled(quick=True):
+                logger.info('Special interception: quick battle')
+                self.device.click_xy(530, 1105)
+            elif self.config.Interception_QuickBattleOnly:
+                report('blocked', '快速战斗不可用', '请先完成首次战斗，或关闭仅快速战斗选项')
+                logger.warning('Special interception skipped: quick battle is unavailable')
+                return False
+            elif self.special_button_enabled(quick=False):
+                logger.info('Special interception: enter battle with the current team')
+                self.device.click_xy(530, 1190)
+            else:
+                report('unknown', '没有识别到可用的免费战斗按钮', retryable=True)
+                logger.warning('Special interception skipped: no enabled free battle button')
+                return False
+            action_timer.reset()
+
     def run(self):
-        self.ui_ensure(page_interception)
+        self.ui_ensure(page_ark)
         try:
-            self._run()
+            if self.config.Interception_Boss == 'Special':
+                self.run_special()
+            else:
+                self._run()
         except NoOpportunity:
-            pass
+            report('success', '异常拦截免费次数已用完')
         self.config.task_delay(schedule=True)
 
 

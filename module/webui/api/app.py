@@ -1,5 +1,6 @@
 """Route registration and static SPA mount."""
 
+import os
 from pathlib import Path
 
 from starlette.responses import HTMLResponse
@@ -8,16 +9,17 @@ from starlette.staticfiles import StaticFiles
 
 from module.logger import logger
 from module.webui.security_entry import entry_info, regenerate_entry
+from . import routes_executions
 from . import routes_migration
 from . import (routes_bla, routes_calendar, routes_campaign, routes_config, routes_console, routes_cookie_sync,
                routes_deploy, routes_device,
-               routes_instances, routes_logs, routes_lost_sector, routes_maintenance, routes_notify, routes_preview,
-               routes_proxy, routes_resource,
+               routes_instances, routes_logs, routes_maintenance, routes_notify, routes_preview, routes_proxy,
+               routes_resource,
                routes_schedule, routes_search, routes_serial, routes_stats, routes_system, routes_tasks, routes_tools, ws)
 
 
 def create_spa_mount():
-    dist = Path(__file__).resolve().parents[3] / 'webui' / 'dist'
+    dist = Path(os.environ.get('NKAS_WEBUI_DIST') or Path(__file__).resolve().parents[3] / 'webui' / 'dist')
     if dist.is_dir() and (dist / 'index.html').is_file():
         return Mount('/app', app=StaticFiles(directory=str(dist), html=True), name='spa')
     logger.warning(f'SPA build output not found: {dist}')
@@ -34,9 +36,6 @@ def mount_api(app):
         Route('/api/campaign/notice', routes_campaign.notice, methods=['GET']),
         Route('/api/resource', routes_resource.status, methods=['GET']),
         Route('/api/resource/sync', routes_resource.sync, methods=['POST']),
-        Route('/api/resource/uninstall', routes_resource.uninstall, methods=['POST']),
-        Route('/api/resource/config', routes_resource.update_config, methods=['PATCH']),
-        Route('/api/lost-sector/assets/{path:path}', routes_lost_sector.asset, methods=['GET']),
         Route('/api/instances', routes_instances.instances, methods=['GET']),
         Route('/api/instances', routes_instances.create, methods=['POST']),
         Route('/api/avatars', routes_instances.avatar_list, methods=['GET']),
@@ -104,6 +103,11 @@ def mount_api(app):
         Route('/api/{name:str}/config', routes_config.config, methods=['GET']),
         Route('/api/{name:str}/config', routes_config.patch_config, methods=['PATCH', 'POST']),
         Route('/api/{name:str}/queue', routes_tasks.queue, methods=['GET']),
+        Route('/api/{name:str}/executions', routes_executions.executions, methods=['GET']),
+        Route('/api/{name:str}/executions/{run_id:str}', routes_executions.detail, methods=['GET']),
+        Route('/api/{name:str}/executions/{run_id:str}/retry', routes_executions.retry, methods=['POST']),
+        Route('/api/{name:str}/executions/attempt/{attempt_id:str}/screenshot', routes_executions.screenshot,
+              methods=['GET']),
         Route('/api/{name:str}/schedule', routes_schedule.schedule, methods=['GET']),
         Route('/api/{name:str}/schedule/save', routes_schedule.save_schedule, methods=['POST']),
         Route('/api/{name:str}/schedule/reset', routes_schedule.reset_schedule, methods=['POST']),
@@ -122,12 +126,10 @@ def mount_api(app):
         Route('/api/{name:str}/bla/login/cancel', routes_bla.login_cancel, methods=['POST']),
         Route('/api/{name:str}/bla/bind', routes_bla.bind_to_bot, methods=['POST']),
         Route('/api/{name:str}/screenshot', routes_preview.screenshot, methods=['GET']),
+        Route('/api/{name:str}/resource', routes_resource.status, methods=['GET']),
+        Route('/api/{name:str}/resource/sync', routes_resource.sync, methods=['POST']),
         Route('/api/{name:str}/campaign', routes_campaign.campaign, methods=['GET']),
         Route('/api/{name:str}/campaign/map/{chapter:int}', routes_campaign.map_image, methods=['GET']),
-        Route('/api/{name:str}/campaign/collectibles', routes_campaign.collectibles_overview, methods=['GET']),
-        Route('/api/{name:str}/campaign/collectibles/{chapter:int}', routes_campaign.collectibles_chapter, methods=['GET']),
-        Route('/api/{name:str}/campaign/collectibles/{chapter:int}/item', routes_campaign.collectibles_update_item, methods=['POST']),
-        Route('/api/{name:str}/campaign/collectibles/{chapter:int}/reset', routes_campaign.collectibles_reset_chapter, methods=['POST']),
         Route('/api/{name:str}/scrcpy', routes_preview.scrcpy, methods=['GET']),
         Route('/api/{name:str}/virtual-display', routes_preview.virtual_display, methods=['GET']),
         Route('/api/{name:str}/task/{task:str}/run', routes_tasks.run_task, methods=['POST']),
