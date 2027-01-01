@@ -82,6 +82,19 @@ class SoloRaid(SoloRaidChallenge):
                     raise SoloRaidSettling
 
             if confirm_timer.reached():
+                # 未找到普通单人突击时，再检查大厅的突击狂潮入口。
+                if self.appear(MAIN_CHECK, offset=10):
+                    from module.solo_raid.raid_rush import check_attendance
+
+                    state = check_attendance(self)
+                    if state is not None:
+                        logger.info(f'Raid Rush attendance: {state}')
+                        if state == 'unknown':
+                            report('unknown', '突击狂潮签到结果未确认', retryable=True)
+                        else:
+                            report('success', '突击狂潮签到已领' if state == 'claimed' else '突击狂潮签到暂无可领')
+                        self.appear_then_click(GOTO_MAIN, offset=10, interval=1)
+                        return 'raid_rush'
                 logger.error('Solo raid not found')
                 save_wait_image(self.device, 'solo_raid_not_found')
                 raise SoloRaidIsUnavailable
@@ -323,9 +336,9 @@ class SoloRaid(SoloRaidChallenge):
     def run(self):
         from module.execution.context import report
         try:
-            self.enter_normal_raid()
-            # 挑战
-            if self.config.SoloRaid_Challenge:
+            mode = self.enter_normal_raid()
+            # 突击狂潮不是普通单人突击，不进入普通挑战流程。
+            if mode != 'raid_rush' and self.config.SoloRaid_Challenge:
                 self.ui_ensure(page_main)
                 self.ensure_into_challenge()
         except SoloRaidSettling:
